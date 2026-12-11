@@ -19,7 +19,9 @@ static int musicStarts;
 #define PairedOutput StubPair
 #define OtherMicrophoneActivity StubMic
 #define RestoreRoute StubRestore
+#define DevicePresent StubPresent
 #define main HeadphoneMain
+#import "ResonoRouteReturn.m"
 #import "ResonoAppDelegate.m"
 #undef main
 #include <assert.h>
@@ -56,7 +58,14 @@ IOBluetoothDevice *StubPair(AudioObjectID d) { pairCalls++; return visible && d 
 AudioObjectID StubDefaultDevice(AudioObjectPropertySelector selector) { return selected; }
 BOOL StubControlService(IOBluetoothDevice *headphones) { return NO; }
 MicrophoneActivity StubMic(void) { return activity; }
-BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++; return NO; }
+static NSString *restoreReplaceable;
+static BOOL headsetPresent = YES;
+BOOL StubPresent(NSString *uid) { return headsetPresent; }
+BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid, NSString *replaceable) {
+    restoreCalls++;
+    restoreReplaceable = replaceable;
+    return NO;
+}
 
 @interface ControllerCheck : ResonoAppDelegate
 @property NSString *automaticUID;
@@ -134,12 +143,12 @@ int main(void) {
         [app tick:nil]; assert(attempts == pairCalls);
         [app toggle:nil]; assert([app valueForKey:@"pairingDeadline"]);
         [app toggle:nil]; assert(![app valueForKey:@"pairingDeadline"] && !app.automaticUID);
-        [app setValue:StubUID(2) forKey:@"returnUID"];
-        [app setValue:@{@(kAudioHardwarePropertyDefaultSystemOutputDevice):StubUID(2), @(kAudioHardwarePropertyDefaultInputDevice):StubUID(2)} forKey:@"savedRoutes"];
+        [app setValue:StubUID(2) forKeyPath:@"routes.returnUID"];
+        [app setValue:@{@(kAudioHardwarePropertyDefaultSystemOutputDevice):StubUID(2), @(kAudioHardwarePropertyDefaultInputDevice):StubUID(2)} forKeyPath:@"routes.savedRoutes"];
         selected = 3;
         app.automaticUID = @"headset-B";
         [app tick:nil];
-        assert(![app valueForKey:@"returnUID"] && restoreCalls == 0);
+        assert(![app valueForKeyPath:@"routes.returnUID"] && restoreCalls == 0);
         [app tick:nil]; assert([app valueForKey:@"pairingDeadline"]);
         selected = 0;
         [app tick:nil]; assert(![app valueForKey:@"pairingDeadline"]);
@@ -157,7 +166,7 @@ int main(void) {
         assert([[app valueForKey:@"callUID"] isEqual:StubUID(2)] && [[app valueForKey:@"stopping"] boolValue]);
         [app ended:0];
         selected = 4;
-        [app setValue:@{} forKey:@"savedRoutes"];
+        [app setValue:@{} forKeyPath:@"routes.savedRoutes"];
         [app tick:nil]; [app tick:nil];
         assert([[app valueForKey:@"callUID"] isEqual:StubUID(2)]);
         activity = MicrophoneQuiet;
@@ -190,19 +199,19 @@ int main(void) {
         selected = 2;
         [retry setValue:StubUID(2) forKey:@"uid"];
         for (int count = 0; count < 3; count++) {
-            [retry retryAfterLoss];
-            NSTimeInterval wait = [[retry valueForKey:@"retryAfter"] timeIntervalSinceNow];
+            [[retry valueForKey:@"retry"] scheduleAfterLossOf:[retry valueForKey:@"uid"]];
+            NSTimeInterval wait = [[retry valueForKeyPath:@"retry.retryAfter"] timeIntervalSinceNow];
             assert(wait > (2 << count) - 1 && wait <= (2 << count));
-            [retry setValue:nil forKey:@"retryAfter"];
+            [retry setValue:nil forKeyPath:@"retry.retryAfter"];
         }
-        [retry retryAfterLoss];
-        assert(![retry valueForKey:@"retryAfter"]);
-        [retry setValue:@2 forKey:@"retryCount"];
+        [[retry valueForKey:@"retry"] scheduleAfterLossOf:[retry valueForKey:@"uid"]];
+        assert(![retry valueForKeyPath:@"retry.retryAfter"]);
+        [retry setValue:@2 forKeyPath:@"retry.retryCount"];
         [retry setValue:nil forKey:@"source"];
-        [retry retryAfterLoss];
+        [[retry valueForKey:@"retry"] scheduleAfterLossOf:[retry valueForKey:@"uid"]];
         selected = 3;
         [retry tick:nil];
-        assert(![retry valueForKey:@"retryAfter"] && ![[retry valueForKey:@"retryCount"] unsignedIntegerValue]);
+        assert(![retry valueForKeyPath:@"retry.retryAfter"] && ![[retry valueForKeyPath:@"retry.retryCount"] unsignedIntegerValue]);
         selected = 2;
         [retry setValue:@YES forKey:@"nativeFallback"];
         NSString *suite = [@"HeadphoneAudio.CallTests." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -231,12 +240,12 @@ int main(void) {
         assert(original && fabs(original.playbackGain - 0.17) < 0.00001);
         assert([settings.preferredVolume isEqual:@0.17]); // Persist before teardown or any AVRCP acknowledgement.
         [cycling ended:0];
-        [cycling setValue:nil forKey:@"returnUID"];
+        [cycling setValue:nil forKeyPath:@"routes.returnUID"];
         [cycling start];
         A2DPSource *replacement = [cycling valueForKey:@"source"];
         assert(replacement && original != replacement && fabs(replacement.playbackGain - 0.17) < 0.00001);
         [cycling ended:0];
-        [cycling setValue:nil forKey:@"returnUID"];
+        [cycling setValue:nil forKeyPath:@"routes.returnUID"];
         nativeWritable = YES;
         nativeLevel = 0.25;
         [cycling refreshPanel:YES];
@@ -285,6 +294,32 @@ int main(void) {
         ResonoPlaybackSettings *saved = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
         assert([saved.deviceAddress isEqual:@"AA-BB-CC-DD-EE-02"] && [saved.displayName isEqual:@"Second pair"]);
         assert(!saved.preferredVolume && !saved.videoMode && settings.videoMode);
+        // macOS moves the output to an external device once the session takes the headset.
+        ControllerCheck *docked = [ControllerCheck new];
+        docked.testDefaults = defaults;
+        activity = MicrophoneQuiet;
+        visible = YES;
+        selected = 2;
+        [docked start];
+        assert([docked valueForKey:@"source"]);
+        headsetPresent = NO;
+        selected = 3;
+        [docked tick:nil];
+        assert([docked valueForKey:@"source"] && ![[docked valueForKey:@"stopping"] boolValue]);
+        [docked ended:0];
+        int restoresBefore = restoreCalls;
+        restoreReplaceable = nil;
+        [docked tick:nil];
+        assert(restoreCalls > restoresBefore && [restoreReplaceable isEqual:StubUID(3)] && ![[docked valueForKeyPath:@"routes.routeChanged"] boolValue]);
+        // A change made while macOS still publishes the headset is the user's choice.
+        ControllerCheck *chosen = [ControllerCheck new];
+        chosen.testDefaults = defaults;
+        headsetPresent = YES;
+        selected = 2;
+        [chosen start];
+        selected = 3;
+        [chosen tick:nil];
+        assert([[chosen valueForKey:@"stopping"] boolValue] && [[chosen valueForKeyPath:@"routes.routeChanged"] boolValue]);
         [defaults removePersistentDomainForName:suite];
         puts("PASS disconnected panel, delayed pair, call deferral, unplug, timeout, cancel, alternate route and wake");
     }

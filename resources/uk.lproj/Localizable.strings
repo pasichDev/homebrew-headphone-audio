@@ -26,7 +26,7 @@
 "Negotiating codec…" = "Узгоджуємо кодек…";
 "Open Sound Settings" = "Відкрити параметри звуку";
 "Preparing system audio. Allow access if macOS asks." = "Готуємо системне аудіо · за запитом надайте дозвіл macOS.";
-"Quit Headphone Audio" = "Завершити Headphone Audio";
+"Quit Resono" = "Завершити Resono";
 "Quitting" = "Завершення";
 "Reconnect Liberty 5 and try again." = "Підключіть Liberty 5 і повторіть перевірку";
 "Record diagnostics" = "Записати діагностику";
@@ -36,7 +36,7 @@
 "Select your headphones" = "Виберіть навушники";
 "Saved headphones" = "Збережені навушники";
 "Saved on this Mac · Headphones not selected" = "Збережено на цьому Mac · Навушники не вибрано";
-"Changes apply the next time this pair plays through Headphone Audio." = "Зміни діятимуть, коли ці навушники знову відтворюватимуть звук через Headphone Audio.";
+"Changes apply the next time this pair plays through Resono." = "Зміни діятимуть, коли ці навушники знову відтворюватимуть звук через Resono.";
 "Session ended · macOS audio" = "Сеанс завершився · звук macOS";
 "Show log in Finder" = "Показати журнал у Finder";
 "Sound output changed" = "Вибрано інший аудіовихід";
@@ -100,3 +100,17 @@
 "Battery" = "Заряд";
 "%@, charging" = "%@, заряджається";
 "Playback volume" = "Гучність відтворення";
+"Listening session" = "Сеанс прослуховування";
+"Device profile" = "Профіль пристрою";
+"Compatibility" = "Сумісність";
+"Audio settings" = "Налаштування звуку";
+"Session output" = "Вихід сеансу";
+"Bluetooth bitrate" = "Бітрейт Bluetooth";
+"30 seconds ago" = "30 секунд тому";
+"Now" = "Зараз";
+"Codec and quality" = "Кодек і якість";
+"About Resono" = "Про Resono";
+"Hide Resono" = "Сховати Resono";
+"Window" = "Вікно";
+"Minimize" = "Згорнути";
+"Close" = "Закрити";

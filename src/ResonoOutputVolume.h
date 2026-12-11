@@ -14,5 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)handleRemoteVolumeButton:(uint8_t)operation;
 - (void)receivedRemoteVolume:(int)volume;
 - (void)poll;
+// The volume keys moved the fallback output during the session. Put its level back.
+- (void)restoreSystemOutput;
 @end
 NS_ASSUME_NONNULL_END

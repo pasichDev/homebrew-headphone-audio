@@ -26,7 +26,7 @@
 "Negotiating codec…" = "Negotiating codec…";
 "Open Sound Settings" = "Open Sound Settings";
 "Preparing system audio. Allow access if macOS asks." = "Preparing system audio. Allow access if macOS asks.";
-"Quit Headphone Audio" = "Quit Headphone Audio";
+"Quit Resono" = "Quit Resono";
 "Quitting" = "Quitting";
 "Reconnect Liberty 5 and try again." = "Reconnect Liberty 5 and try again.";
 "Record diagnostics" = "Record diagnostics";
@@ -36,7 +36,7 @@
 "Select your headphones" = "Select your headphones";
 "Saved headphones" = "Saved headphones";
 "Saved on this Mac · Headphones not selected" = "Saved on this Mac · Headphones not selected";
-"Changes apply the next time this pair plays through Headphone Audio." = "Changes apply the next time this pair plays through Headphone Audio.";
+"Changes apply the next time this pair plays through Resono." = "Changes apply the next time this pair plays through Resono.";
 "Session ended · macOS audio" = "Session ended · macOS audio";
 "Show log in Finder" = "Show log in Finder";
 "Sound output changed" = "Sound output changed";
@@ -100,3 +100,17 @@
 "Battery" = "Battery";
 "%@, charging" = "%@, charging";
 "Playback volume" = "Playback volume";
+"Listening session" = "Listening session";
+"Device profile" = "Device profile";
+"Compatibility" = "Compatibility";
+"Audio settings" = "Audio settings";
+"Session output" = "Session output";
+"Bluetooth bitrate" = "Bluetooth bitrate";
+"30 seconds ago" = "30 seconds ago";
+"Now" = "Now";
+"Codec and quality" = "Codec and quality";
+"About Resono" = "About Resono";
+"Hide Resono" = "Hide Resono";
+"Window" = "Window";
+"Minimize" = "Minimize";
+"Close" = "Close";

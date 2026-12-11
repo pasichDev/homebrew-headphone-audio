@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS version")
-project(Resono VERSION 0.3.0 LANGUAGES C OBJC)
+project(Resono VERSION 0.4.0 LANGUAGES C OBJC)
 
 set(BB vendor/bluebloom)
 set(DEPS ${BB}/third_party)
@@ -26,7 +26,7 @@ else()
     list(FILTER engine EXCLUDE REGEX "/Codec(LDAC|AptX)\\.m$")
 endif()
 add_library(playback OBJECT src/ResonoDiagnostics.m src/Route.m src/ResonoOutputVolume.m src/ResonoNativeVolume.m src/ResonoLiberty5Request.m
-    src/ResonoBatteryMonitor.m src/ResonoPlaybackPanel.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m
+    src/ResonoBatteryMonitor.m src/ResonoPlaybackPanel.m src/ResonoSessionWindow.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m src/ResonoRetryPolicy.m
     src/AudioProcessing.c src/BitrateTrace.c src/CodecCheck.m ${engine})
 target_compile_definitions(playback PUBLIC HA_EXTENDED_CODECS=$<BOOL:${HEADPHONE_EXTENDED_CODECS}>)
 target_include_directories(playback PUBLIC src ${BB}/Engine ${BB}/Driver)
@@ -34,7 +34,7 @@ target_compile_options(playback PUBLIC $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
 target_link_libraries(playback PUBLIC encoders "-framework AppKit" "-framework CoreAudio"
     "-framework CoreGraphics" "-framework Foundation" "-framework AudioToolbox" "-framework IOBluetooth"
     "-framework AVFoundation" "-framework CoreWLAN" "-framework ServiceManagement")
-add_executable(HeadphoneAudio MACOSX_BUNDLE src/ResonoAppDelegate.m)
+add_executable(HeadphoneAudio MACOSX_BUNDLE src/ResonoAppDelegate.m src/ResonoRouteReturn.m)
 target_link_libraries(HeadphoneAudio PRIVATE playback)
 
 option(BUILD_TESTING "Build hardware-independent playback tests" OFF)
@@ -57,6 +57,12 @@ if(BUILD_TESTING)
     target_compile_options(panel-presentation-tests PRIVATE -UNDEBUG)
     add_test(NAME panel-presentation COMMAND panel-presentation-tests)
     set_tests_properties(panel-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
+    add_executable(window-presentation-tests tests/WindowPresentationTests.m)
+    target_link_libraries(window-presentation-tests PRIVATE playback)
+    target_compile_options(window-presentation-tests PRIVATE -UNDEBUG)
+    add_test(NAME window-presentation COMMAND window-presentation-tests)
+    set_tests_properties(window-presentation PROPERTIES SKIP_RETURN_CODE 77)
 
     add_executable(call-tests tests/CallTests.m)
     target_link_libraries(call-tests PRIVATE playback)

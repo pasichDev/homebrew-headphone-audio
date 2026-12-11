@@ -81,21 +81,31 @@ NSString *OutputUID(AudioObjectID device) {
     return StringProperty(device, kAudioDevicePropertyDeviceUID);
 }
 
-BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid) {
-    if (!uid.length) return NO;
-    AudioObjectID current = DefaultDevice(selector);
-    if (SameHeadsetUID(OutputUID(current), uid)) return YES;
-    // Leave an explicitly selected external output alone.
-    if (current && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn) return NO;
+static AudioObjectID DeviceForUID(NSString *uid) {
     CFStringRef key = (__bridge CFStringRef)uid;
     AudioObjectPropertyAddress prop = {kAudioHardwarePropertyTranslateUIDToDevice,
                                       kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    AudioObjectID target = 0;
+    AudioObjectID target = kAudioObjectUnknown;
     UInt32 size = sizeof(target);
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &prop, sizeof(key), &key, &size, &target) != noErr || !target)
-        return NO;
-    prop.mSelector = selector;
-    if (AudioObjectSetPropertyData(kAudioObjectSystemObject, &prop, 0, NULL, size, &target) != noErr) return NO;
+    if (!uid.length || AudioObjectGetPropertyData(kAudioObjectSystemObject, &prop, sizeof(key), &key, &size, &target) != noErr)
+        return kAudioObjectUnknown;
+    return target;
+}
+
+BOOL DevicePresent(NSString *uid) { return DeviceForUID(uid) != kAudioObjectUnknown; }
+
+BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid, NSString *replaceableUID) {
+    if (!uid.length) return NO;
+    AudioObjectID current = DefaultDevice(selector);
+    NSString *currentUID = OutputUID(current);
+    if (SameHeadsetUID(currentUID, uid)) return YES;
+    // Leave an explicitly selected external output alone.
+    if (current && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn &&
+        !(replaceableUID && [currentUID isEqual:replaceableUID])) return NO;
+    AudioObjectID target = DeviceForUID(uid);
+    if (!target) return NO;
+    AudioObjectPropertyAddress prop = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (AudioObjectSetPropertyData(kAudioObjectSystemObject, &prop, 0, NULL, sizeof(target), &target) != noErr) return NO;
     return SameHeadsetUID(OutputUID(DefaultDevice(selector)), uid);
 }
 

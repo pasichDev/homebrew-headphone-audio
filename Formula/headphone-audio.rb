@@ -21,7 +21,7 @@ class HeadphoneAudio < Formula
   end
 
   def install
-    odie "Headphone Audio needs macOS 14.2 or newer." if MacOS.version < "14.2"
+    odie "Resono needs macOS 14.2 or newer." if MacOS.version < "14.2"
     extended = build.with? "extended-codecs"
     if extended
       destination = buildpath/"vendor/bluebloom/third_party"

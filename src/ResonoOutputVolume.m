@@ -28,6 +28,9 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
     BOOL _restoreOnReport;
     double _lastSystemLevel, _beforeMute;
     BOOL _systemMuted;
+    AudioObjectID _savedOutput;
+    Float32 _savedLevel;
+    BOOL _savedMuted;
 }
 - (instancetype)initWithSource:(A2DPSource *)source {
     return [self initWithSource:source preferredLevel:nil];
@@ -180,6 +183,27 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
         _output = 0;
         return;
     }
+    if (!_savedOutput) {
+        _savedOutput = device;
+        _savedLevel = level;
+        _savedMuted = muted;
+    }
     [self observeOutput:device level:level muted:muted];
+}
+- (void)restoreSystemOutput {
+    AudioObjectID device = _savedOutput;
+    _savedOutput = kAudioObjectUnknown;
+    Float32 level = 0;
+    BOOL muted = NO;
+    if (!device || OutputTransport(device) != kAudioDeviceTransportTypeBuiltIn || !ReadVolume(device, &level, &muted)) return;
+    AudioObjectPropertyAddress prop = {kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
+                                      kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
+    if (fabsf(level - _savedLevel) > 0.003f)
+        AudioObjectSetPropertyData(device, &prop, 0, NULL, sizeof(_savedLevel), &_savedLevel);
+    if (muted != _savedMuted) {
+        UInt32 mute = _savedMuted;
+        prop.mSelector = kAudioDevicePropertyMute;
+        AudioObjectSetPropertyData(device, &prop, 0, NULL, sizeof(mute), &mute);
+    }
 }
 @end

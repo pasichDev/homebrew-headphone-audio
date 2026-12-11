@@ -8,8 +8,11 @@ NSString *DeviceName(AudioObjectID device);
 Float64 OutputRate(AudioObjectID device);
 IOBluetoothDevice *PairedOutput(AudioObjectID device);
 NSString *OutputUID(AudioObjectID device);
+// Whether macOS still publishes an audio device with this UID.
+BOOL DevicePresent(NSString *uid);
 AudioObjectID DefaultDevice(AudioObjectPropertySelector selector);
-BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid);
+// replaceableUID names the device macOS itself fell back to during the session, if any.
+BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid, NSString *replaceableUID);
 typedef NS_ENUM(NSInteger, MicrophoneActivity) {
     MicrophoneUnknown, MicrophoneQuiet, MicrophoneActive
 };
