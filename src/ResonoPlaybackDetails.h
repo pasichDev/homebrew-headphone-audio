@@ -1,6 +1,6 @@
 #import <AppKit/AppKit.h>
 
-@interface PlaybackDetails : NSStackView
+@interface ResonoPlaybackDetails : NSStackView
 @property (nonatomic, copy) NSArray<NSMenuItem *> *(^codecItems)(void);
 @property (nonatomic, copy) NSArray<NSMenuItem *> *(^ldacQualityItems)(void);
 @property (nonatomic, copy) void (^dspChanged)(BOOL video, double frequency, double gain, double q);

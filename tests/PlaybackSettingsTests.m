@@ -1,4 +1,4 @@
-#import "PlaybackSettings.h"
+#import "ResonoPlaybackSettings.h"
 #import "A2DPProtocol.h"
 #include <assert.h>
 
@@ -87,7 +87,7 @@ static RemoteCodec *Endpoint(const uint8_t *bytes, size_t size) {
     return [A2DPCodec remoteCodecForElement:[NSData dataWithBytes:bytes length:size]];
 }
 
-static void CheckLDAC(PlaybackSettings *settings, RemoteCodec *remote) {
+static void CheckLDAC(ResonoPlaybackSettings *settings, RemoteCodec *remote) {
     A2DPCodec *encoder = [A2DPCodec codecWithID:CodecIDLDAC];
     assert([settings shouldStream:@[remote]] == (encoder != nil));
     assert([settings selectCodec:CodecIDLDAC] == (encoder != nil));
@@ -123,9 +123,9 @@ int main(void) {
         CheckPeerRejection();
         NSString *suite = [@"HeadphoneAudio.Test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
-        PlaybackSettings *first = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:01"];
-        PlaybackSettings *other = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:02"];
-        assert(![[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:nil]);
+        ResonoPlaybackSettings *first = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:01"];
+        ResonoPlaybackSettings *other = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:02"];
+        assert(![[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:nil]);
         assert(![first shouldStream:@[]]);
         assert(![first selectCodec:CodecIDSBC]);
         A2DPCodec *aac = [A2DPCodec codecWithID:CodecIDAAC];
@@ -144,7 +144,7 @@ int main(void) {
         first.videoMode = YES;
         first.equalizerBand = (HAEQBand){120, 3, 0.7};
 
-        PlaybackSettings *restored = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
+        ResonoPlaybackSettings *restored = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
         assert([restored.options.preferredCodec isEqual:CodecIDAAC]);
         assert([restored.options.maxKbps[CodecIDAAC] isEqual:@256]);
         assert(restored.videoMode && restored.equalizerBand.gainDB == 3);

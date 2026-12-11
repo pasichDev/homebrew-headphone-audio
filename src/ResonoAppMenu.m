@@ -1,11 +1,11 @@
-#import "AppMenu.h"
+#import "ResonoAppMenu.h"
 #import <ServiceManagement/ServiceManagement.h>
 
 #define MenuText(key) NSLocalizedStringFromTable(key, @"AppMenu", nil)
-static NSString *const ReleasePage = @"https://github.com/pasichDev/homebrew-headphone-audio/releases/latest";
+static NSString *const ReleasePage = @"https://github.com/pasichDev/homebrew-resono/releases/latest";
 static NSString *const UpdatePreference = @"CheckReleaseAutomatically";
 
-@implementation AppMenu {
+@implementation ResonoAppMenu {
     NSBackgroundActivityScheduler *_scheduler;
     NSURLSessionDataTask *_task;
     BOOL _showResult;
@@ -45,10 +45,10 @@ static NSString *const UpdatePreference = @"CheckReleaseAutomatically";
     _scheduler = [[NSBackgroundActivityScheduler alloc] initWithIdentifier:@"app.headphoneaudio.mac.release-check"];
     _scheduler.interval = 86400;
     _scheduler.repeats = YES;
-    __weak AppMenu *weakSelf = self;
+    __weak ResonoAppMenu *weakSelf = self;
     [_scheduler scheduleWithBlock:^(NSBackgroundActivityCompletionHandler done) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            AppMenu *menu = weakSelf;
+            ResonoAppMenu *menu = weakSelf;
             if (!menu || ![NSUserDefaults.standardUserDefaults boolForKey:UpdatePreference]) {
                 done(NSBackgroundActivityResultFinished);
                 return;
@@ -70,7 +70,7 @@ static NSString *const UpdatePreference = @"CheckReleaseAutomatically";
 - (void)checkRelease:(BOOL)manual {
     _showResult |= manual;
     if (_task) return;
-    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/pasichDev/homebrew-headphone-audio/releases/latest"];
+    NSURL *url = [NSURL URLWithString:@"https://api.github.com/repos/pasichDev/homebrew-resono/releases/latest"];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12];
     [request setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
     [request setValue:@"HeadphoneAudio-macOS" forHTTPHeaderField:@"User-Agent"];
@@ -103,7 +103,7 @@ static NSString *const UpdatePreference = @"CheckReleaseAutomatically";
     NSAlert *alert = [NSAlert new];
     alert.messageText = newer ? [NSString stringWithFormat:MenuText(@"Version %@ is available"),version] :
                         (version ? MenuText(@"You are up to date") : MenuText(@"Could not check for updates"));
-    alert.informativeText = newer ? MenuText(@"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD pasichdev/headphone-audio/headphone-audio.") :
+    alert.informativeText = newer ? MenuText(@"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio.") :
                             (version ? [NSString stringWithFormat:MenuText(@"Installed %@ · latest stable %@"),installed,version] : MenuText(@"Check your internet connection or open the releases page."));
     if (newer || !version) [alert addButtonWithTitle:MenuText(@"Open releases")];
     [alert addButtonWithTitle:MenuText(@"Close")];

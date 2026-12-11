@@ -1,4 +1,4 @@
-#import "Diagnostics.h"
+#import "ResonoDiagnostics.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -8,7 +8,7 @@ int main(void) {
         NSURL *folder = [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
                          URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
         NSURL *url = [folder URLByAppendingPathComponent:@"session.log"];
-        Diagnostics *log = [[Diagnostics alloc] initWithFileURL:url];
+        ResonoDiagnostics *log = [[ResonoDiagnostics alloc] initWithFileURL:url];
         [log writeLine:@"disabled"];
         assert(![NSFileManager.defaultManager fileExistsAtPath:url.path]);
         NSError *error = nil;

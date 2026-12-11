@@ -2,36 +2,36 @@
 #import <IOBluetooth/IOBluetooth.h>
 #import "A2DPSource.h"
 #import "BBLog.h"
-#import "OutputVolume.h"
+#import "ResonoOutputVolume.h"
 #import "PCMSource.h"
 #import "Route.h"
-#import "Liberty5.h"
+#import "ResonoLiberty5Request.h"
 #import "CodecCheck.h"
-#import "PlaybackPanel.h"
-#import "Diagnostics.h"
-#import "AppMenu.h"
-#import "PlaybackSettings.h"
+#import "ResonoPlaybackPanel.h"
+#import "ResonoDiagnostics.h"
+#import "ResonoAppMenu.h"
+#import "ResonoPlaybackSettings.h"
 
 #import "VirtualDeviceKeepAlive.h"
 #import "AvrcpController.h"
 
 #define ExtraText(key) NSLocalizedStringFromTable(key, @"AppMenu", nil)
 
-@interface App : NSObject <NSApplicationDelegate>
+@interface ResonoAppDelegate : NSObject <NSApplicationDelegate>
 @property BOOL trial;
 @property BOOL enableLiberty;
 @end
 
-@implementation App {
+@implementation ResonoAppDelegate {
     NSStatusItem *_item;
     NSPopover *_popover;
-    PlaybackPanel *_panel;
-    Diagnostics *_diagnostics;
-    AppMenu *_appMenu;
-    PlaybackSettings *_profile;
+    ResonoPlaybackPanel *_panel;
+    ResonoDiagnostics *_diagnostics;
+    ResonoAppMenu *_appMenu;
+    ResonoPlaybackSettings *_profile;
     NSString *_profileAddress;
     IOBluetoothDevice *_sessionDevice;
-    Liberty5Request *_noiseRequest;
+    ResonoLiberty5Request *_noiseRequest;
     NSInteger _battery;
     NSString *_retryUID, *_pendingCodecUID, *_requestedUID;
     NSDate *_retryAfter;
@@ -45,8 +45,8 @@
     AudioObjectPropertyListenerBlock _routeListener;
     NSTimeInterval _callQuietSince;
     A2DPSource *_source;
-    OutputVolume *_volume;
-    Liberty5Request *_settingRequest;
+    ResonoOutputVolume *_volume;
+    ResonoLiberty5Request *_settingRequest;
     NSString *_offerUID, *_settingUID, *_deviceName, *_uid, *_message, *_lastRoute, *_returnUID;
     NSDate *_settingReady, *_settingDeadline, *_pairingDeadline, *_deadline, *_restoreDeadline, *_trialEnd;
     BOOL _routeChanged, _settingAttempted, _stopping, _quitting, _trialStream, _nativeFallback;
@@ -58,13 +58,13 @@
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     _item.button.image = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:@"Headphone Audio"];
     _item.button.toolTip = @"Headphone Audio";
-    _panel = [[PlaybackPanel alloc] initWithTarget:self action:@selector(toggle:)];
-    _diagnostics = [Diagnostics new];
-    _appMenu = [AppMenu new];
+    _panel = [[ResonoPlaybackPanel alloc] initWithTarget:self action:@selector(toggle:)];
+    _diagnostics = [ResonoDiagnostics new];
+    _appMenu = [ResonoAppMenu new];
     _battery = -1;
-    __weak App *weakSelf = self;
+    __weak ResonoAppDelegate *weakSelf = self;
     if (!self.trial) {
-        Diagnostics *diagnostics = _diagnostics;
+        ResonoDiagnostics *diagnostics = _diagnostics;
         BBLogSetSink(^(NSString *line) { [diagnostics writeLine:line]; });
     }
     _panel.optionItems = ^{ return [weakSelf applicationItems]; };
@@ -92,27 +92,27 @@
     else [self tick:nil];
 }
 
-- (PlaybackSettings *)profileForDevice:(IOBluetoothDevice *)device {
+- (ResonoPlaybackSettings *)profileForDevice:(IOBluetoothDevice *)device {
     NSString *address = device.addressString;
     if (!address.length) return nil;
     if (![_profileAddress isEqual:address]) {
-        _profile = [[PlaybackSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults deviceAddress:address];
+        _profile = [[ResonoPlaybackSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults deviceAddress:address];
         _profileAddress = [address copy];
     }
     return _profile;
 }
-- (PlaybackSettings *)displayedProfile {
+- (ResonoPlaybackSettings *)displayedProfile {
     return [self profileForDevice:_sessionDevice ?: PairedOutput(DefaultOutput())];
 }
 - (NSArray<NSMenuItem *> *)codecChoices:(BOOL)quality {
-    PlaybackSettings *profile = [self displayedProfile];
+    ResonoPlaybackSettings *profile = [self displayedProfile];
     if (!profile || _settingRequest || _settingUID || _noiseRequest) return @[];
-    __weak App *weakSelf = self;
+    __weak ResonoAppDelegate *weakSelf = self;
     void (^changed)(void) = ^{ [weakSelf applyCodecSelection:profile]; };
     if (quality) return [profile ldacQualityItemsForRate:_source.configuration.sampleRate didChange:changed];
     return [profile codecItemsDidChange:changed];
 }
-- (void)applyCodecSelection:(PlaybackSettings *)profile {
+- (void)applyCodecSelection:(ResonoPlaybackSettings *)profile {
     if (_settingRequest || _settingUID || _noiseRequest || [self displayedProfile] != profile) return;
     if (_source && !_stopping) {
         if (_source.remoteCodecs.count && ![profile shouldStream:_source.remoteCodecs]) {
@@ -130,7 +130,7 @@
     [self refresh];
 }
 - (void)changeVideo:(BOOL)video band:(HAEQBand)band {
-    PlaybackSettings *profile = [self displayedProfile];
+    ResonoPlaybackSettings *profile = [self displayedProfile];
     if (!profile || _stopping || _returnUID) return;
     profile.videoMode = video;
     profile.equalizerBand = band;
@@ -161,10 +161,10 @@
     IOBluetoothDevice *device = _sessionDevice ?: PairedOutput(DefaultOutput());
     if (_noiseRequest || _settingRequest || _settingUID || _stopping || _returnUID ||
         ![sender.representedObject isEqual:device.addressString] || !Liberty5HasControlService(device)) return;
-    _noiseRequest = [[Liberty5Request alloc] initWithDevice:device];
-    __weak App *weakSelf = self;
+    _noiseRequest = [[ResonoLiberty5Request alloc] initWithDevice:device];
+    __weak ResonoAppDelegate *weakSelf = self;
     [_noiseRequest setAmbientMode:sender.tag completion:^(NSString *error) {
-        App *app = weakSelf;
+        ResonoAppDelegate *app = weakSelf;
         if (!app) return;
         app->_noiseRequest = nil;
         [app refresh];
@@ -239,7 +239,7 @@
     [_panel showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
                   kbps:_source.recentKbps trace:&_trace time:NSProcessInfo.processInfo.systemUptime];
     if (_panel.detailsExpanded) {
-        PlaybackSettings *profile = [self displayedProfile];
+        ResonoPlaybackSettings *profile = [self displayedProfile];
         NSMutableArray *health = [NSMutableArray arrayWithArray:[profile healthLinesForSource:_source] ?: @[]];
         if (_source && _battery >= 0) [health addObject:[NSString stringWithFormat:ExtraText(@"Battery · %ld%%"), (long)_battery]];
         NSString *hint = nil;
@@ -465,7 +465,7 @@
         return;
     }
     _message = NSLocalizedString(@"Connecting to headphones…", nil);
-    _settingRequest = [[Liberty5Request alloc] initWithDevice:headset];
+    _settingRequest = [[ResonoLiberty5Request alloc] initWithDevice:headset];
     [_settingRequest enableLDAC:^(NSString *error) {
         self->_settingRequest = nil;
         if (error) {
@@ -531,7 +531,7 @@
     _sessionDevice = headphones;
     _battery = -1;
     _stableSince = 0;
-    PlaybackSettings *profile = [self profileForDevice:headphones];
+    ResonoPlaybackSettings *profile = [self profileForDevice:headphones];
     _message = NSLocalizedString(@"Preparing system audio. Allow access if macOS asks.", nil);
     _deadline = nil;
     _linkStatus = LinkStatusConnecting;
@@ -546,12 +546,12 @@
     _source.equalizerBand = profile ? profile.equalizerBand : HAEQDefaultBand();
     _source.videoMode = profile.videoMode;
     _source.codecLimitHandler = ^(CodecID codec, double maximum) { [profile rememberCodec:codec maximumKbps:maximum]; };
-    _volume = [[OutputVolume alloc] initWithSource:_source];
+    _volume = [[ResonoOutputVolume alloc] initWithSource:_source];
     _activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                                            reason:@"Bluetooth audio playback"];
-    __weak App *weakSelf = self;
+    __weak ResonoAppDelegate *weakSelf = self;
     _source.capabilitiesHandler = ^BOOL(NSArray<RemoteCodec *> *codecs) {
-        App *app = weakSelf;
+        ResonoAppDelegate *app = weakSelf;
         if (!app) return NO;
         if (app.trial) printf("advertised=%s\n", [[codecs valueForKey:@"name"] componentsJoinedByString:@", "].UTF8String);
         [profile rememberCapabilities:codecs];
@@ -567,12 +567,12 @@
         return NO;
     };
     _source.remoteVolumeHandler = ^(int level) {
-        App *app = weakSelf;
+        ResonoAppDelegate *app = weakSelf;
         if (app) [app->_volume receivedRemoteVolume:level];
     };
     _source.remoteOperationHandler = ^(uint8_t operation) { [VirtualDeviceKeepAlive forwardPlaybackButton:operation]; };
     _source.statusHandler = ^(LinkStatus status, double rate, int battery) {
-        App *app = weakSelf;
+        ResonoAppDelegate *app = weakSelf;
         if (app) {
             app->_battery = battery >= 0 && battery <= 100 ? battery : -1;
             [app updateStatus:status rate:rate];
@@ -679,7 +679,7 @@ int main(int argc, const char *argv[]) {
             return output ? 0 : 1;
         }
         [NSApplication sharedApplication];
-        App *app = [App new];
+        ResonoAppDelegate *app = [ResonoAppDelegate new];
         app.enableLiberty = argc == 2 && !strcmp(argv[1], "--check-liberty-ldac");
         app.trial = app.enableLiberty || (argc == 2 && !strcmp(argv[1], "--check-stream"));
         NSApp.delegate = app;

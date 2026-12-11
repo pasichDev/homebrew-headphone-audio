@@ -5,7 +5,7 @@
 "Version %@ is available" = "Version %@ is available";
 "You are up to date" = "You are up to date";
 "Could not check for updates" = "Could not check for updates";
-"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD pasichdev/headphone-audio/headphone-audio." = "Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD pasichdev/headphone-audio/headphone-audio.";
+"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio." = "Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio.";
 "Installed %@ · latest stable %@" = "Installed %@ · latest stable %@";
 "Check your internet connection or open the releases page." = "Check your internet connection or open the releases page.";
 "Open releases" = "Open releases";

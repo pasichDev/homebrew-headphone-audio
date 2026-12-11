@@ -1,4 +1,4 @@
-#import "PlaybackDetails.h"
+#import "ResonoPlaybackDetails.h"
 #include <math.h>
 
 static const CGFloat ContentWidth = 300;
@@ -28,13 +28,13 @@ static NSStackView *Row(NSString *title, NSView *control) {
     return row;
 }
 
-@interface DetailDocument : NSView
+@interface ResonoDetailDocument : NSView
 @end
-@implementation DetailDocument
+@implementation ResonoDetailDocument
 - (BOOL)isFlipped { return YES; }
 @end
 
-@implementation PlaybackDetails {
+@implementation ResonoPlaybackDetails {
     NSSegmentedControl *_tabs, *_mode;
     NSButton *_codec, *_quality, *_reset;
     NSStackView *_sound, *_connection, *_qualityRow;
@@ -42,7 +42,7 @@ static NSStackView *Row(NSString *title, NSView *control) {
     NSTextField *_frequencyValue, *_gainValue, *_qValue;
     NSTextField *_capabilities, *_health, *_playbackHint;
     NSScrollView *_scroll;
-    DetailDocument *_document;
+    ResonoDetailDocument *_document;
     NSLayoutConstraint *_scrollHeight;
     double _currentFrequency, _currentGain, _currentQ;
 }
@@ -92,7 +92,7 @@ static NSStackView *Row(NSString *title, NSView *control) {
     _capabilities = [self addInformation:NSLocalizedString(@"Headphone capabilities", nil)];
     _health = [self addInformation:NSLocalizedString(@"Connection health", nil)];
 
-    _document = [DetailDocument new];
+    _document = [ResonoDetailDocument new];
     _scroll = [NSScrollView new];
     _scroll.drawsBackground = NO;
     _scroll.hasVerticalScroller = YES;

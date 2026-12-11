@@ -1,11 +1,11 @@
 class HeadphoneAudio < Formula
   desc "Menu bar Bluetooth music playback with automatic codec selection"
-  homepage "https://github.com/pasichDev/homebrew-headphone-audio"
-  url "https://github.com/pasichDev/homebrew-headphone-audio.git",
+  homepage "https://github.com/pasichDev/homebrew-resono"
+  url "https://github.com/pasichDev/homebrew-resono.git",
       tag: "v0.3.0", revision: "a0ae5f1e4724668dd851d3ad80cdbbb1d1829a1f"
   # libfreeaptx is included only when building with extended codecs.
   license all_of: ["MIT", "Apache-2.0", "LGPL-2.1-or-later"]
-  head "https://github.com/pasichDev/homebrew-headphone-audio.git", branch: "main"
+  head "https://github.com/pasichDev/homebrew-resono.git", branch: "main"
 
   option "with-extended-codecs", "Build LDAC, aptX HD and aptX from upstream sources"
 

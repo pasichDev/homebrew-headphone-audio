@@ -1,7 +1,7 @@
 #import <AppKit/AppKit.h>
 #import "BitrateTrace.h"
 
-@interface PlaybackPanel : NSViewController
+@interface ResonoPlaybackPanel : NSViewController
 @property (nonatomic, copy) NSArray<NSMenuItem *> *(^optionItems)(void);
 @property (nonatomic, copy) NSArray<NSMenuItem *> *(^codecItems)(void);
 @property (nonatomic, copy) NSArray<NSMenuItem *> *(^ldacQualityItems)(void);

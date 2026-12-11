@@ -1,6 +1,6 @@
-# Headphone Audio
+# Resono
 
-LDAC, aptX HD та aptX для Bluetooth-навушників із рядка меню macOS. Виберіть навушники, увімкніть автоматичну якість і слухайте музику. Панель показує узгоджений кодек, частоту дискретизації та бітрейт за останні 30 секунд. Інтерфейс доступний українською й англійською. [English README](README.md)
+Resono — проєкт Headphone Audio, застосунку для відтворення через LDAC, aptX HD та aptX з рядка меню macOS. Виберіть навушники, увімкніть автоматичну якість і слухайте музику. Панель показує узгоджений кодек, частоту дискретизації та бітрейт за останні 30 секунд. Інтерфейс доступний українською й англійською. [English README](README.md)
 
 <img src="docs/social-preview.png" width="640" alt="Вкладки звуку та з’єднання з демонстраційними даними сеансу LDAC." />
 
@@ -11,12 +11,12 @@ LDAC, aptX HD та aptX для Bluetooth-навушників із рядка м
 Потрібні macOS 14.2 або новіша, Homebrew та Apple Command Line Tools. Команди нижче встановлюють стабільний випуск з усіма п’ятьма кодеками.
 
 ```sh
-brew tap pasichdev/headphone-audio
-brew install --with-extended-codecs pasichdev/headphone-audio/headphone-audio
+brew tap pasichdev/resono
+brew install --with-extended-codecs pasichdev/resono/headphone-audio
 headphone-audio
 ```
 
-Без `--with-extended-codecs` буде встановлено базову збірку з AAC і SBC. Якщо Homebrew попросить довіряти формулі, виконайте `brew trust --formula pasichdev/headphone-audio/headphone-audio` і повторіть встановлення. Щоб оновити встановлений стабільний випуск, виконайте `brew update`, а потім `brew upgrade pasichdev/headphone-audio/headphone-audio`.
+Без `--with-extended-codecs` буде встановлено базову збірку з AAC і SBC. Якщо Homebrew попросить довіряти формулі, виконайте `brew trust --formula pasichdev/resono/headphone-audio` і повторіть встановлення. Щоб оновити встановлений стабільний випуск, виконайте `brew update`, а потім `brew upgrade headphone-audio`. Для наявної інсталяції можна зберегти початковий tap `pasichdev/headphone-audio`.
 
 ## Налаштування навушників
 

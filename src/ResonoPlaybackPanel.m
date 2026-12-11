@@ -1,5 +1,5 @@
-#import "PlaybackPanel.h"
-#import "PlaybackDetails.h"
+#import "ResonoPlaybackPanel.h"
+#import "ResonoPlaybackDetails.h"
 #include <math.h>
 
 static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
@@ -10,11 +10,11 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     return field;
 }
 
-@interface TraceView : NSView
+@interface ResonoTraceView : NSView
 @property HABitrateTrace trace;
 @property double time;
 @end
-@implementation TraceView
+@implementation ResonoTraceView
 - (void)drawRect:(NSRect)dirtyRect {
     NSColor *stroke = [NSColor colorWithSRGBRed:.77 green:.77 blue:1 alpha:1];
     HADrawBitrate(NSGraphicsContext.currentContext.CGContext, self.bounds, &_trace, _time,
@@ -23,18 +23,18 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
 }
 @end
 
-@interface PanelBackground : NSView
+@interface ResonoPanelBackground : NSView
 @end
-@implementation PanelBackground
+@implementation ResonoPanelBackground
 - (void)drawRect:(NSRect)dirtyRect {
     [NSColor.windowBackgroundColor setFill];
     NSRectFill(dirtyRect);
 }
 @end
 
-@interface MeterView : NSView
+@interface ResonoMeterView : NSView
 @end
-@implementation MeterView
+@implementation ResonoMeterView
 - (void)drawRect:(NSRect)dirtyRect {
     NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:14 yRadius:14];
     NSColor *left = [NSColor colorWithSRGBRed:.15 green:.17 blue:.30 alpha:1];
@@ -43,23 +43,23 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
 }
 @end
 
-@implementation PlaybackPanel {
+@implementation ResonoPlaybackPanel {
     __weak id _target;
     SEL _action;
     NSTextField *_device, *_status, *_value;
     NSButton *_button;
-    MeterView *_meter;
-    TraceView *_trace;
+    ResonoMeterView *_meter;
+    ResonoTraceView *_trace;
     NSStackView *_stack;
     NSButton *_disclosure;
-    PlaybackDetails *_details;
+    ResonoPlaybackDetails *_details;
 }
 - (instancetype)initWithTarget:(id)target action:(SEL)action {
     if ((self = [super initWithNibName:nil bundle:nil])) { _target = target; _action = action; }
     return self;
 }
 - (void)loadView {
-    self.view = [[PanelBackground alloc] initWithFrame:NSMakeRect(0,0,352,200)];
+    self.view = [[ResonoPanelBackground alloc] initWithFrame:NSMakeRect(0,0,352,200)];
     _stack = [NSStackView stackViewWithViews:@[]];
     _stack.orientation = NSUserInterfaceLayoutOrientationVertical;
     _stack.alignment = NSLayoutAttributeLeading;
@@ -95,7 +95,7 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     [_status.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
     [_stack setCustomSpacing:14 afterView:_status];
 
-    _meter = [MeterView new];
+    _meter = [ResonoMeterView new];
     [_stack addArrangedSubview:_meter];
     [_meter.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
     [_meter.heightAnchor constraintEqualToConstant:89].active = YES;
@@ -103,7 +103,7 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     caption.stringValue = NSLocalizedString(@"Bitrate over the last 30 s", nil);
     _value = Label(15, NSFontWeightSemibold, NSColor.whiteColor);
     _value.font = [NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightSemibold];
-    _trace = [TraceView new];
+    _trace = [ResonoTraceView new];
     [_trace setAccessibilityElement:NO];
     for (NSView *part in @[caption, _value, _trace]) {
         part.translatesAutoresizingMaskIntoConstraints = NO;
@@ -140,8 +140,8 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     [_stack setCustomSpacing:9 afterView:_button];
     [_disclosure.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
 
-    _details = [[PlaybackDetails alloc] initWithFrame:NSZeroRect];
-    __weak PlaybackPanel *weakSelf = self;
+    _details = [[ResonoPlaybackDetails alloc] initWithFrame:NSZeroRect];
+    __weak ResonoPlaybackPanel *weakSelf = self;
     _details.codecItems = ^{ return weakSelf.codecItems ? weakSelf.codecItems() : @[]; };
     _details.ldacQualityItems = ^{ return weakSelf.ldacQualityItems ? weakSelf.ldacQualityItems() : @[]; };
     _details.dspChanged = ^(BOOL video,double frequency,double gain,double q) {

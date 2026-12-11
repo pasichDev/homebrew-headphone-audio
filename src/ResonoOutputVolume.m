@@ -1,4 +1,4 @@
-#import "OutputVolume.h"
+#import "ResonoOutputVolume.h"
 #import "A2DPSource.h"
 #import "Route.h"
 #import <AudioToolbox/AudioHardwareService.h>
@@ -16,7 +16,7 @@ static BOOL Level(AudioObjectID device, Float32 *level) {
     return YES;
 }
 
-@implementation OutputVolume {
+@implementation ResonoOutputVolume {
     __weak A2DPSource *_source;
     AudioObjectID _output;
     int _remote;

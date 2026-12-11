@@ -1,11 +1,11 @@
-#import "Liberty5.h"
+#import "ResonoLiberty5Request.h"
 #include <assert.h>
 
-@interface Liberty5Request (ControlTests)
+@interface ResonoLiberty5Request (ControlTests)
 - (void)timedOut;
 @end
 
-@interface Probe : Liberty5Request
+@interface Probe : ResonoLiberty5Request
 @property NSMutableArray<NSData *> *frames;
 @property BOOL failWrite;
 @end

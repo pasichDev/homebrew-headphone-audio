@@ -1,10 +1,10 @@
-#import "Diagnostics.h"
+#import "ResonoDiagnostics.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
 
-@implementation Diagnostics {
+@implementation ResonoDiagnostics {
     dispatch_queue_t _queue;
     dispatch_semaphore_t _slots;
     FILE *_file;

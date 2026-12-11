@@ -1,4 +1,4 @@
-#import "Liberty5.h"
+#import "ResonoLiberty5Request.h"
 
 // The Liberty 5 service and command layout are published in OpenSCQ30's A3957 profile.
 static BluetoothRFCOMMChannelID ControlChannel(IOBluetoothDevice *device) {
@@ -26,7 +26,7 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     return sum;
 }
 
-@implementation Liberty5Request {
+@implementation ResonoLiberty5Request {
     IOBluetoothDevice *_device;
     IOBluetoothRFCOMMChannel *_channel;
     NSMutableData *_incoming;
@@ -77,9 +77,9 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     _requestedConfirmation = NO;
     [_incoming setLength:0];
     NSUInteger generation = ++_generation;
-    __weak Liberty5Request *weakSelf = self;
+    __weak ResonoLiberty5Request *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        Liberty5Request *request = weakSelf;
+        ResonoLiberty5Request *request = weakSelf;
         if (request && request->_generation == generation) [request timedOut];
     });
     [self beginControl];
@@ -166,9 +166,9 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
             // Some firmware sends a mode update without an ACK. Read the full state
             // once as a fallback when the earbuds emit neither.
             NSUInteger generation = _generation;
-            __weak Liberty5Request *weakSelf = self;
+            __weak ResonoLiberty5Request *weakSelf = self;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400*NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-                Liberty5Request *request = weakSelf;
+                ResonoLiberty5Request *request = weakSelf;
                 if (request && request->_generation == generation) [request readAmbientConfirmation];
             });
         }

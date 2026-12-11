@@ -5,7 +5,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 // One profile per Bluetooth device; all mutations and menu actions run on the main thread.
-@interface PlaybackSettings : NSObject
+@interface ResonoPlaybackSettings : NSObject
 - (nullable instancetype)initWithDefaults:(NSUserDefaults *)defaults deviceAddress:(nullable NSString *)address;
 @property (nonatomic, readonly) CodecOptions *options;
 @property (nonatomic) HAEQBand equalizerBand;

@@ -1,16 +1,16 @@
-#import "PlaybackSettings.h"
+#import "ResonoPlaybackSettings.h"
 #import "A2DPProtocol.h"
 #include <math.h>
 
-@interface CodecChoiceItem : NSMenuItem
+@interface ResonoCodecChoiceItem : NSMenuItem
 @property (nonatomic, copy) void (^choose)(void);
 @end
-@implementation CodecChoiceItem
+@implementation ResonoCodecChoiceItem
 - (void)apply:(id)sender { if (self.enabled && self.choose) self.choose(); }
 @end
 
 static NSMenuItem *Choice(NSString *name, BOOL selected, BOOL enabled, void (^choose)(void)) {
-    CodecChoiceItem *item = [[CodecChoiceItem alloc] initWithTitle:name action:@selector(apply:) keyEquivalent:@""];
+    ResonoCodecChoiceItem *item = [[ResonoCodecChoiceItem alloc] initWithTitle:name action:@selector(apply:) keyEquivalent:@""];
     item.target = item;
     item.enabled = enabled;
     item.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
@@ -88,7 +88,7 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
     return [parts componentsJoinedByString:@" · "];
 }
 
-@implementation PlaybackSettings {
+@implementation ResonoPlaybackSettings {
     NSUserDefaults *_defaults;
     NSString *_key;
     NSArray<RemoteCodec *> *_lastCapabilities;

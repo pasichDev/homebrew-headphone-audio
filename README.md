@@ -1,6 +1,6 @@
-# Headphone Audio
+# Resono
 
-LDAC, aptX HD and aptX playback from the macOS menu bar. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The interface is available in English and Ukrainian. [Ukrainian guide](README.uk.md)
+Resono is the project behind Headphone Audio, a macOS menu bar app for LDAC, aptX HD and aptX playback. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The interface is available in English and Ukrainian. [Ukrainian guide](README.uk.md)
 
 <img src="docs/social-preview.png" width="640" alt="Sound and Connection tabs of the menu bar panel with a simulated LDAC session." />
 
@@ -11,12 +11,12 @@ The image shows the current menu bar controls with illustrative data. [Future in
 Requires macOS 14.2 or later, Homebrew and Apple Command Line Tools. These commands install the stable release with all five codecs.
 
 ```sh
-brew tap pasichdev/headphone-audio
-brew install --with-extended-codecs pasichdev/headphone-audio/headphone-audio
+brew tap pasichdev/resono
+brew install --with-extended-codecs pasichdev/resono/headphone-audio
 headphone-audio
 ```
 
-Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, run `brew trust --formula pasichdev/headphone-audio/headphone-audio` and repeat the installation. To update an existing stable installation, run `brew update` and then `brew upgrade pasichdev/headphone-audio/headphone-audio`.
+Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, run `brew trust --formula pasichdev/resono/headphone-audio` and repeat the installation. To update an existing stable installation, run `brew update` and then `brew upgrade headphone-audio`. Existing installations can keep the original `pasichdev/headphone-audio` tap.
 
 | Build | Available codecs | Playback |
 | --- | --- | --- |

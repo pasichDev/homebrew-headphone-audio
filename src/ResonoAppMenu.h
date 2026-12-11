@@ -1,5 +1,5 @@
 #import <AppKit/AppKit.h>
 
-@interface AppMenu : NSObject
+@interface ResonoAppMenu : NSObject
 - (NSArray<NSMenuItem *> *)items;
 @end

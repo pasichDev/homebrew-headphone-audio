@@ -18,7 +18,7 @@ static int musicStarts;
 #define OtherMicrophoneActivity StubMic
 #define RestoreRoute StubRestore
 #define main HeadphoneMain
-#import "App.m"
+#import "ResonoAppDelegate.m"
 #undef main
 #include <assert.h>
 
@@ -42,7 +42,7 @@ BOOL StubControlService(IOBluetoothDevice *headphones) { return NO; }
 MicrophoneActivity StubMic(void) { return activity; }
 BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++; return NO; }
 
-@interface ControllerCheck : App
+@interface ControllerCheck : ResonoAppDelegate
 @property NSString *automaticUID;
 @end
 @implementation ControllerCheck
@@ -178,7 +178,7 @@ int main(void) {
         [retry setValue:@YES forKey:@"nativeFallback"];
         NSString *suite = [@"HeadphoneAudio.CallTests." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
-        PlaybackSettings *settings = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
+        ResonoPlaybackSettings *settings = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
         id aac = [A2DPCodec remoteCodecForElement:[A2DPCodec codecWithID:CodecIDAAC].fullCapabilityElement];
         [settings rememberCapabilities:@[aac]];
         assert([settings selectCodec:CodecIDAAC]);
