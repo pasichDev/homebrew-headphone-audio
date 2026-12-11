@@ -13,11 +13,26 @@
 #import "ResonoDiagnostics.h"
 #import "ResonoAppMenu.h"
 #import "ResonoPlaybackSettings.h"
+#import "ResonoRetryPolicy.h"
+#import "ResonoRouteReturn.h"
 
 #import "VirtualDeviceKeepAlive.h"
 #import "AvrcpController.h"
 
 #define ExtraText(key) NSLocalizedStringFromTable(key, @"AppMenu", nil)
+
+// What the app is doing with the selected pair. Derived from the fields below, in the order tick: serves them.
+typedef NS_ENUM(NSInteger, ResonoPhase) {
+    ResonoPhaseSystemAudio,       // macOS plays. Nothing is pending.
+    ResonoPhasePairingWait,       // Core Audio selected the output before IOBluetooth reported the pair.
+    ResonoPhaseCallWait,          // A microphone is in use. Music resumes when it is released.
+    ResonoPhaseRetryWait,         // A reconnect attempt is scheduled after a lost link.
+    ResonoPhaseHeadsetSetting,    // A Liberty 5 setting request is in flight.
+    ResonoPhaseSettingReconnect,  // The headset is reconnecting after the LDAC setting changed.
+    ResonoPhaseSession,           // The engine owns the headset.
+    ResonoPhaseStopping,          // The engine is handing the headset back.
+    ResonoPhaseReturning          // The default routes are going back to the headset.
+};
 
 @interface ResonoAppDelegate : NSObject <NSApplicationDelegate, NSPopoverDelegate>
 @property BOOL trial;
@@ -36,10 +51,9 @@
     ResonoLiberty5Request *_noiseRequest;
     NSInteger _battery;
     ResonoBatteryMonitor *_batteryMonitor;
-    NSString *_retryUID, *_pendingCodecUID, *_requestedUID;
-    NSDate *_retryAfter;
-    NSUInteger _retryCount;
-    NSTimeInterval _stableSince;
+    NSString *_pendingCodecUID, *_requestedUID;
+    ResonoRetryPolicy *_retry;
+    ResonoRouteReturn *_routes;
     HABitrateTrace _trace;
     LinkStatus _linkStatus;
     BOOL _sleeping, _resumeWake;
@@ -52,13 +66,28 @@
     __weak ResonoOutputVolume *_panelVolume;
     AudioObjectID _nativeVolumeDevice;
     ResonoLiberty5Request *_settingRequest;
-    NSString *_offerUID, *_settingUID, *_deviceName, *_uid, *_message, *_lastRoute, *_returnUID;
-    NSDate *_settingReady, *_settingDeadline, *_pairingDeadline, *_deadline, *_restoreDeadline, *_trialEnd;
-    BOOL _routeChanged, _settingAttempted, _stopping, _quitting, _trialStream, _nativeFallback;
-    NSDictionary<NSNumber *, NSString *> *_savedRoutes;
-    // Devices macOS moved the saved routes to when the headset left it. They are not a user's choice.
-    NSMutableDictionary<NSNumber *, NSString *> *_fallbackRoutes;
+    NSString *_offerUID, *_settingUID, *_deviceName, *_uid, *_message, *_lastRoute;
+    NSDate *_settingReady, *_settingDeadline, *_pairingDeadline, *_deadline, *_trialEnd;
+    BOOL _settingAttempted, _stopping, _quitting, _trialStream, _nativeFallback;
     id _activity;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _retry = [ResonoRetryPolicy new];
+        _routes = [ResonoRouteReturn new];
+    }
+    return self;
+}
+
+- (ResonoPhase)phase {
+    if (_settingUID) return ResonoPhaseSettingReconnect;
+    if (_routes.returnUID) return ResonoPhaseReturning;
+    if (_source) return _stopping ? ResonoPhaseStopping : ResonoPhaseSession;
+    if (_settingRequest) return ResonoPhaseHeadsetSetting;
+    if (_callUID) return ResonoPhaseCallWait;
+    if (_retry.waiting) return ResonoPhaseRetryWait;
+    return _pairingDeadline ? ResonoPhasePairingWait : ResonoPhaseSystemAudio;
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -109,7 +138,7 @@
 static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
 
 - (BOOL)changingHeadsetSetting { return _settingRequest || _settingUID || _noiseRequest; }
-- (BOOL)returningAudio { return _stopping || _returnUID; }
+- (BOOL)returningAudio { return _stopping || _routes.returnUID; }
 // Programs that listen all the time would otherwise hold the pair in call mode.
 - (MicrophoneActivity)microphoneActivity {
     return [NSUserDefaults.standardUserDefaults boolForKey:KeepMusicPreference] ? MicrophoneQuiet : OtherMicrophoneActivity();
@@ -119,20 +148,6 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     [prefs setBool:![prefs boolForKey:KeepMusicPreference] forKey:KeepMusicPreference];
     [self tick:nil];
 }
-// The headset's device disappears from macOS when the session takes it, and macOS picks the next output.
-// A change made while macOS still publishes the headset is the user's own choice.
-- (void)noteFallbackRoutes {
-    for (NSNumber *selector in _savedRoutes) {
-        if (_fallbackRoutes[selector] || DevicePresent(_savedRoutes[selector])) continue;
-        NSString *uid = OutputUID(DefaultDevice(selector.unsignedIntValue));
-        if (uid && !SameHeadsetUID(_uid, uid)) _fallbackRoutes[selector] = uid;
-    }
-}
-- (BOOL)isFallbackOutput:(NSString *)uid {
-    NSString *fallback = _fallbackRoutes[@(kAudioHardwarePropertyDefaultOutputDevice)];
-    return uid && fallback && [fallback isEqual:uid];
-}
-
 - (ResonoPlaybackSettings *)profileForAddress:(NSString *)rawAddress name:(NSString *)name {
     NSString *address = [rawAddress.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
     if (!address.length) return nil;
@@ -173,11 +188,11 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
             [self stop:NSLocalizedString(@"Returning audio to macOS…", nil)];
         } else [_source updateOptions:profile.options];
     } else if (_nativeFallback && profile.options.preferredCodec && !_sleeping && !_callUID &&
-               (_returnUID || OutputTransport(DefaultOutput()) == kAudioDeviceTransportTypeBluetooth)) {
-        NSString *uid = _uid ?: _returnUID ?: OutputUID(DefaultOutput());
+               (_routes.returnUID || OutputTransport(DefaultOutput()) == kAudioDeviceTransportTypeBluetooth)) {
+        NSString *uid = _uid ?: _routes.returnUID ?: OutputUID(DefaultOutput());
         if (SameHeadsetUID(_requestedUID, uid) || [self automaticForOutput:uid]) {
             _offerUID = nil;
-            if (_stopping || _returnUID) _pendingCodecUID = uid;
+            if (_stopping || _routes.returnUID) _pendingCodecUID = uid;
             else [self start];
         }
     }
@@ -299,7 +314,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     UInt32 transport = OutputTransport(output);
     BOOL bluetooth = transport == kAudioDeviceTransportTypeBluetooth;
     BOOL lowEnergy = transport == kAudioDeviceTransportTypeBluetoothLE;
-    BOOL needsOutput = !bluetooth && !lowEnergy && !_source && !_returnUID && !_settingRequest && !_settingUID;
+    BOOL needsOutput = !bluetooth && !lowEnergy && !_source && !_routes.returnUID && !_settingRequest && !_settingUID;
     NSString *name = needsOutput ? NSLocalizedString(@"Select your headphones", nil) : (_deviceName ?: DeviceName(output) ?: NSLocalizedString(@"Bluetooth headphones", nil));
     NSString *state = needsOutput ? NSLocalizedString(@"Connect Bluetooth headphones and select them as the output in Sound Settings.", nil)
                                   : (_message ?: NSLocalizedString(@"System audio", nil));
@@ -313,8 +328,8 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     NSString *action = _source ? NSLocalizedString(@"Return audio to macOS", nil) : NSLocalizedString(@"Enable automatic quality", nil);
     if (!_source && [_offerUID isEqual:OutputUID(output)]) action = NSLocalizedString(@"Enable LDAC on Liberty 5", nil);
     if (_callUID || _pairingDeadline) action = NSLocalizedString(@"Cancel waiting", nil);
-    if (_returnUID || _stopping) action = NSLocalizedString(@"Returning audio to macOS…", nil);
-    if (needsOutput || (lowEnergy && !_source && !_returnUID)) action = NSLocalizedString(@"Open Sound Settings", nil);
+    if (_routes.returnUID || _stopping) action = NSLocalizedString(@"Returning audio to macOS…", nil);
+    if (needsOutput || (lowEnergy && !_source && !_routes.returnUID)) action = NSLocalizedString(@"Open Sound Settings", nil);
     BOOL enabled = ![self changingHeadsetSetting] && ![self returningAudio];
     BOOL active = _source && !_stopping && _linkStatus == LinkStatusStreaming;
     BOOL paused = _source && !_stopping && _linkStatus == LinkStatusIdle;
@@ -328,7 +343,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     }
     BOOL streamVolume = _volume && (active || paused);
     double level = streamVolume ? _volume.level : NAN;
-    BOOL nativeVolume = !_source && !_returnUID && !_stopping && !_sleeping &&
+    BOOL nativeVolume = !_source && !_routes.returnUID && !_stopping && !_sleeping &&
         (bluetooth || lowEnergy) && ResonoReadNativeVolume(output, &level);
     NSNumber *savedLevel = saved.preferredVolume;
     if (!savedLevel && saved && saved.playbackGain < 1) savedLevel = @(saved.playbackGain);
@@ -354,15 +369,14 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
         [_panel showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health hint:hint];
         HAEQBand band = profile ? profile.equalizerBand : HAEQDefaultBand();
         [_panel showDSPWithVideo:profile.videoMode frequency:band.frequencyHz gain:band.gainDB q:band.q
-                        editable:profile && !_stopping && !_returnUID && !_settingRequest];
+                        editable:profile && !_stopping && !_routes.returnUID && !_settingRequest];
     }
     _popover.contentSize = _panel.preferredContentSize;
 }
 - (void)refresh {
     [self refreshPanel:NO];
     if (!_item) return;
-    BOOL busy = _retryAfter || _source || _returnUID || _settingUID || _settingRequest || _pairingDeadline || _callUID;
-    NSTimeInterval interval = busy ? 0.5 : (_popover.shown ? 2 : (!_routeListener ? 5 : 0));
+    NSTimeInterval interval = [self phase] != ResonoPhaseSystemAudio ? 0.5 : (_popover.shown ? 2 : (!_routeListener ? 5 : 0));
     if (_timer.timeInterval == interval) return;
     [_timer invalidate];
     _timer = nil;
@@ -393,153 +407,143 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
 - (void)willSleep:(NSNotification *)note {
     _sleeping = YES;
     [_batteryMonitor reset];
-    [self resetRetry];
+    [_retry reset];
     _pairingDeadline = nil;
     _resumeWake = !self.trial && !_stopping && _source && [self automaticForOutput:_uid];
     if (_source) [self stop:NSLocalizedString(@"Mac is going to sleep", nil)];
 }
 - (void)didWake:(NSNotification *)note {
     _sleeping = NO;
-    if (!_source && !_returnUID) { _lastRoute = nil; _resumeWake = NO; }
+    if (!_source && !_routes.returnUID) { _lastRoute = nil; _resumeWake = NO; }
     _callQuietSince = 0;
     [self tick:nil];
 }
 
-- (void)resetRetry {
-    _retryAfter = nil;
-    _retryUID = nil;
-    _retryCount = 0;
-}
-- (void)retryAfterLoss {
-    if (!SameHeadsetUID(_uid, _retryUID)) [self resetRetry];
-    if (_retryCount >= 3) return;
-    _retryUID = _uid;
-    _retryAfter = [NSDate dateWithTimeIntervalSinceNow:2u << _retryCount];
-    _retryCount++;
-}
 - (void)tick:(NSTimer *)timer {
-    if (_sleeping && !_returnUID) return;
-    if (_settingUID) {
-        if (_settingDeadline.timeIntervalSinceNow <= 0) {
-            _message = NSLocalizedString(@"Reconnect Liberty 5 and try again.", nil);
-            _settingUID = nil;
-            if (self.trial) { puts("headset_reconnect_timeout"); exit(1); }
-        } else if (_settingReady.timeIntervalSinceNow <= 0 && [_settingUID isEqual:OutputUID(DefaultOutput())]) {
-            _settingUID = nil;
-            [self start];
-        }
-    } else if (_returnUID) {
-        AudioObjectID output = DefaultOutput();
-        NSString *selectedUID = OutputUID(output);
-        UInt32 transport = OutputTransport(output);
-        if (selectedUID && transport && transport != kAudioDeviceTransportTypeBuiltIn &&
-            !SameHeadsetUID(_returnUID, selectedUID) && ![self isFallbackOutput:selectedUID]) _routeChanged = YES;
-        BOOL restored = YES;
-        if (!_routeChanged) {
-            for (NSNumber *selector in _savedRoutes) {
-                if (!RestoreRoute(selector.unsignedIntValue, _savedRoutes[selector], _fallbackRoutes[selector])) restored = NO;
-            }
-        }
-        if (restored || _restoreDeadline.timeIntervalSinceNow <= 0) {
-            if (!self.trial) _lastRoute = (_routeChanged || _resumeWake) ? nil : _returnUID;
-            _resumeWake = NO;
-            _returnUID = nil;
-            if (_pendingCodecUID) {
-                NSString *pending = _pendingCodecUID;
-                _pendingCodecUID = nil;
-                if (!_sleeping && !_quitting && !_routeChanged && !_callUID && SameHeadsetUID(pending, OutputUID(DefaultOutput())))
-                    [self start];
-            }
-            if (_quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
-            if (!_lastRoute && !self.trial && !_source && !_sleeping)
-                dispatch_async(dispatch_get_main_queue(), ^{ [self tick:nil]; });
-            if (self.trial) {
-                BOOL originalRoutes = restored && !_routeChanged;
-                printf("routes_restored=%s\n", originalRoutes ? "yes" : "no");
-                exit(_trialStream && originalRoutes ? 0 : 1);
-            }
-        }
-    } else if (_source) {
-        AudioObjectID current = DefaultOutput();
-        if (!_stopping) [self noteFallbackRoutes];
-        if (current && !_stopping && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn &&
-            !SameHeadsetUID(_uid, OutputUID(current)) && ![self isFallbackOutput:OutputUID(current)]) {
-            _routeChanged = YES;
-            [self stop:NSLocalizedString(@"Sound output changed", nil)];
-        }
-        if (!_stopping && !self.trial && [self microphoneActivity] == MicrophoneActive) {
-            _callUID = _uid;
-            _callQuietSince = 0;
-            BBLog(@"Handing audio to macOS because another process opened a microphone");
-            [self stop:NSLocalizedString(@"Microphone in use. Switching to macOS audio.", nil)];
-        }
-        if (!_stopping) {
-            if (_stableSince && NSProcessInfo.processInfo.systemUptime - _stableSince >= 20) {
-                [self resetRetry];
-                _stableSince = 0;
-            }
-            [_volume poll];
-            if (_linkStatus == LinkStatusStreaming && _source.recentKbps > 0)
-                HAAppendBitrate(&_trace, NSProcessInfo.processInfo.systemUptime, _source.recentKbps);
-        }
-        if (!_stopping && _deadline && _deadline.timeIntervalSinceNow <= 0) {
-            if (!self.trial && [self automaticForOutput:_uid]) [self retryAfterLoss];
-            [self stop:NSLocalizedString(@"Connection timed out", nil)];
-        } else if (!_stopping && _trialEnd && _trialEnd.timeIntervalSinceNow <= 0) {
-            [self stop:NSLocalizedString(@"Check complete", nil)];
-        }
-    } else if (!self.trial && !_settingRequest) {
-        AudioObjectID output = DefaultOutput();
-        NSString *uid = OutputUID(output);
-        if (_retryUID && !SameHeadsetUID(_retryUID, uid)) [self resetRetry];
-        if (_retryAfter && !_callUID && SameHeadsetUID(_retryUID, uid)) {
-            if (_retryAfter.timeIntervalSinceNow <= 0) {
-                _retryAfter = nil;
-                if ([self automaticForOutput:uid]) [self start];
-            }
-        } else if (_callUID && SameHeadsetUID(_callUID, uid)) {
-            _lastRoute = uid;
-            MicrophoneActivity mic = [self microphoneActivity];
-            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-            if (mic != MicrophoneQuiet) {
-                _callQuietSince = 0;
-                _message = mic == MicrophoneActive ? NSLocalizedString(@"Call mode · microphone in use, audio with macOS.", nil)
-                                                   : NSLocalizedString(@"Waiting for microphone status. Audio is with macOS.", nil);
-            } else if (_callQuietSince == 0) {
-                _callQuietSince = now;
-                _message = NSLocalizedString(@"Microphone released. Returning to music…", nil);
-            } else if (now - _callQuietSince >= 3) {
-                BBLog(@"Microphone idle for three seconds, resuming music");
-                [self start];
-            }
-        } else if (_callUID || (![_lastRoute isEqual:uid] && (_lastRoute || uid))) {
-            _pairingDeadline = nil;
-            _callUID = nil;
-            _offerUID = nil;
-            _settingAttempted = NO;
-            _lastRoute = uid;
-            _message = nil;
-            if (uid && [self automaticForOutput:uid]) {
-                [self start];
-            } else if (OutputTransport(output) == kAudioDeviceTransportTypeBluetooth) {
-                // Keep the last selected native pair even when the panel stays closed.
-                NSString *address = BluetoothAddressForUID(uid);
-                if (address) [self profileForAddress:address name:DeviceName(output)];
-                else [self profileForDevice:PairedOutput(output)];
-            }
-        } else if (_pairingDeadline) {
-            if (_pairingDeadline.timeIntervalSinceNow <= 0) {
-                _pairingDeadline = nil;
-                _message = NSLocalizedString(@"Check Bluetooth permission and reconnect.", nil);
-            } else [self start];
-        }
+    ResonoPhase phase = [self phase];
+    if (_sleeping && !_routes.returnUID) return;
+    switch (phase) {
+        case ResonoPhaseSettingReconnect: [self tickSettingReconnect]; break;
+        case ResonoPhaseReturning: if ([self tickReturning]) return; break;
+        case ResonoPhaseSession:
+        case ResonoPhaseStopping: [self tickSession]; break;
+        case ResonoPhaseHeadsetSetting: break;
+        default: if (!self.trial) [self tickSystemAudio];
     }
     [self refresh];
 }
 
+- (void)tickSettingReconnect {
+    if (_settingDeadline.timeIntervalSinceNow <= 0) {
+        _message = NSLocalizedString(@"Reconnect Liberty 5 and try again.", nil);
+        _settingUID = nil;
+        if (self.trial) { puts("headset_reconnect_timeout"); exit(1); }
+    } else if (_settingReady.timeIntervalSinceNow <= 0 && [_settingUID isEqual:OutputUID(DefaultOutput())]) {
+        _settingUID = nil;
+        [self start];
+    }
+}
+
+// YES when the app is quitting and has already answered AppKit.
+- (BOOL)tickReturning {
+    NSString *returned = _routes.returnUID;
+    ResonoReturnOutcome outcome = [_routes poll];
+    if (outcome == ResonoReturnPending) return NO;
+    BOOL routeChanged = _routes.routeChanged;
+    if (!self.trial) _lastRoute = (routeChanged || _resumeWake) ? nil : returned;
+    _resumeWake = NO;
+    if (_pendingCodecUID) {
+        NSString *pending = _pendingCodecUID;
+        _pendingCodecUID = nil;
+        if (!_sleeping && !_quitting && !routeChanged && !_callUID && SameHeadsetUID(pending, OutputUID(DefaultOutput())))
+            [self start];
+    }
+    if (_quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return YES; }
+    if (!_lastRoute && !self.trial && !_source && !_sleeping)
+        dispatch_async(dispatch_get_main_queue(), ^{ [self tick:nil]; });
+    if (self.trial) {
+        BOOL originalRoutes = outcome == ResonoReturnRestored && !routeChanged;
+        printf("routes_restored=%s\n", originalRoutes ? "yes" : "no");
+        exit(_trialStream && originalRoutes ? 0 : 1);
+    }
+    return NO;
+}
+
+- (void)tickSession {
+    AudioObjectID current = DefaultOutput();
+    if (!_stopping) [_routes noteFallbackForHeadset:_uid];
+    if (current && !_stopping && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn &&
+        !SameHeadsetUID(_uid, OutputUID(current)) && ![_routes isFallbackOutput:OutputUID(current)]) {
+        _routes.routeChanged = YES;
+        [self stop:NSLocalizedString(@"Sound output changed", nil)];
+    }
+    if (!_stopping && !self.trial && [self microphoneActivity] == MicrophoneActive) {
+        _callUID = _uid;
+        _callQuietSince = 0;
+        BBLog(@"Handing audio to macOS because another process opened a microphone");
+        [self stop:NSLocalizedString(@"Microphone in use. Switching to macOS audio.", nil)];
+    }
+    if (!_stopping) {
+        [_retry pollAt:NSProcessInfo.processInfo.systemUptime];
+        [_volume poll];
+        if (_linkStatus == LinkStatusStreaming && _source.recentKbps > 0)
+            HAAppendBitrate(&_trace, NSProcessInfo.processInfo.systemUptime, _source.recentKbps);
+    }
+    if (!_stopping && _deadline && _deadline.timeIntervalSinceNow <= 0) {
+        if (!self.trial && [self automaticForOutput:_uid]) [_retry scheduleAfterLossOf:_uid];
+        [self stop:NSLocalizedString(@"Connection timed out", nil)];
+    } else if (!_stopping && _trialEnd && _trialEnd.timeIntervalSinceNow <= 0) {
+        [self stop:NSLocalizedString(@"Check complete", nil)];
+    }
+}
+
+- (void)tickSystemAudio {
+    AudioObjectID output = DefaultOutput();
+    NSString *uid = OutputUID(output);
+    [_retry selectedOutput:uid];
+    if (!_callUID && [_retry waitingFor:uid]) {
+        if ([_retry takeDueRetry] && [self automaticForOutput:uid]) [self start];
+    } else if (_callUID && SameHeadsetUID(_callUID, uid)) {
+        _lastRoute = uid;
+        MicrophoneActivity mic = [self microphoneActivity];
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (mic != MicrophoneQuiet) {
+            _callQuietSince = 0;
+            _message = mic == MicrophoneActive ? NSLocalizedString(@"Call mode · microphone in use, audio with macOS.", nil)
+                                               : NSLocalizedString(@"Waiting for microphone status. Audio is with macOS.", nil);
+        } else if (_callQuietSince == 0) {
+            _callQuietSince = now;
+            _message = NSLocalizedString(@"Microphone released. Returning to music…", nil);
+        } else if (now - _callQuietSince >= 3) {
+            BBLog(@"Microphone idle for three seconds, resuming music");
+            [self start];
+        }
+    } else if (_callUID || (![_lastRoute isEqual:uid] && (_lastRoute || uid))) {
+        _pairingDeadline = nil;
+        _callUID = nil;
+        _offerUID = nil;
+        _settingAttempted = NO;
+        _lastRoute = uid;
+        _message = nil;
+        if (uid && [self automaticForOutput:uid]) {
+            [self start];
+        } else if (OutputTransport(output) == kAudioDeviceTransportTypeBluetooth) {
+            // Keep the last selected native pair even when the panel stays closed.
+            NSString *address = BluetoothAddressForUID(uid);
+            if (address) [self profileForAddress:address name:DeviceName(output)];
+            else [self profileForDevice:PairedOutput(output)];
+        }
+    } else if (_pairingDeadline) {
+        if (_pairingDeadline.timeIntervalSinceNow <= 0) {
+            _pairingDeadline = nil;
+            _message = NSLocalizedString(@"Check Bluetooth permission and reconnect.", nil);
+        } else [self start];
+    }
+}
+
 - (void)toggle:(id)sender {
     if (_sleeping || [self changingHeadsetSetting] || [self returningAudio]) return;
-    [self resetRetry];
+    [_retry reset];
     if (_source) {
         _requestedUID = nil;
         [self rememberOutput:_uid enabled:NO];
@@ -600,7 +604,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
 }
 
 - (void)start {
-    if (_sleeping || _source || _returnUID) return;
+    if (_sleeping || _source || _routes.returnUID) return;
     AudioObjectID output = DefaultOutput();
     NSString *uid = OutputUID(output);
     if (![_lastRoute isEqual:uid]) _pairingDeadline = nil;
@@ -640,20 +644,18 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
         if (uid && (device == output || [PairedOutput(device).addressString isEqual:headphones.addressString]))
             routes[number] = uid;
     }
-    _savedRoutes = [routes copy];
-    _fallbackRoutes = [NSMutableDictionary dictionary];
+    [_routes beginSessionWithRoutes:routes];
     _deviceName = headphones.name;
     [_batteryMonitor reset];
     _sessionDevice = headphones;
     _battery = -1;
-    _stableSince = 0;
+    [_retry sessionStarted];
     ResonoPlaybackSettings *profile = [self profileForDevice:headphones];
     _message = NSLocalizedString(@"Preparing system audio. Allow access if macOS asks.", nil);
     _deadline = nil;
     _linkStatus = LinkStatusConnecting;
     _trace = (HABitrateTrace){0};
     _nativeFallback = NO;
-    _routeChanged = NO;
     _source = [[A2DPSource alloc] initWithDevice:headphones mode:SourceModePlay rate:0 file:nil seconds:0 systemAudio:YES];
     _source.returnToSystemOnStop = YES;
     CodecOptions *options = profile.options ?: [CodecOptions new];
@@ -707,9 +709,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
 }
 
 - (void)updateStatus:(LinkStatus)status rate:(double)rate {
-    if (status != LinkStatusStreaming) _stableSince = 0;
-    if (status == LinkStatusStreaming && !_stableSince && _retryCount)
-        _stableSince = NSProcessInfo.processInfo.systemUptime;
+    [_retry linkStreaming:status == LinkStatusStreaming at:NSProcessInfo.processInfo.systemUptime];
     _linkStatus = status;
     if (status == LinkStatusConnecting && !_stopping && !_deadline) {
         _deadline = [NSDate dateWithTimeIntervalSinceNow:40];
@@ -756,7 +756,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     else if (!_stopping) _message = code == 0 ? NSLocalizedString(@"Session ended · macOS audio", nil) :
         [NSString stringWithFormat:NSLocalizedString(@"Connection ended (code %d). Diagnostics are in the options menu.", nil), code];
     if (!self.trial && !_stopping && !_nativeFallback && !_callUID && !_quitting && !_sleeping &&
-        (code != 0 || _source.headphonesLeft) && [self automaticForOutput:_uid]) [self retryAfterLoss];
+        (code != 0 || _source.headphonesLeft) && [self automaticForOutput:_uid]) [_retry scheduleAfterLossOf:_uid];
     _stopping = NO;
     [_batteryMonitor reset];
     if (_sessionDevice && _source && _volume && !_profile.preferredVolume) _profile.playbackGain = _source.playbackGain;
@@ -766,19 +766,18 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     _volume = nil;
     _deviceName = nil;
     _linkStatus = LinkStatusStopped;
-    _returnUID = _uid;
-    _restoreDeadline = [NSDate dateWithTimeIntervalSinceNow:6];
+    [_routes beginReturnTo:_uid];
     _uid = nil;
     _deadline = _trialEnd = nil;
     if (_activity) [NSProcessInfo.processInfo endActivity:_activity];
     _activity = nil;
-    if (!_returnUID && _quitting) [NSApp replyToApplicationShouldTerminate:YES];
-    else if (!_returnUID && self.trial) [NSApp terminate:nil];
+    if (!_routes.returnUID && _quitting) [NSApp replyToApplicationShouldTerminate:YES];
+    else if (!_routes.returnUID && self.trial) [NSApp terminate:nil];
     [self refresh];
 }
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-    if (!_source && !_returnUID) return NSTerminateNow;
+    if (!_source && !_routes.returnUID) return NSTerminateNow;
     _quitting = YES;
     [self stop:NSLocalizedString(@"Quitting", nil)];
     return NSTerminateLater;

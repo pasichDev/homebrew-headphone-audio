@@ -26,7 +26,7 @@ else()
     list(FILTER engine EXCLUDE REGEX "/Codec(LDAC|AptX)\\.m$")
 endif()
 add_library(playback OBJECT src/ResonoDiagnostics.m src/Route.m src/ResonoOutputVolume.m src/ResonoNativeVolume.m src/ResonoLiberty5Request.m
-    src/ResonoBatteryMonitor.m src/ResonoPlaybackPanel.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m
+    src/ResonoBatteryMonitor.m src/ResonoPlaybackPanel.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m src/ResonoRetryPolicy.m
     src/AudioProcessing.c src/BitrateTrace.c src/CodecCheck.m ${engine})
 target_compile_definitions(playback PUBLIC HA_EXTENDED_CODECS=$<BOOL:${HEADPHONE_EXTENDED_CODECS}>)
 target_include_directories(playback PUBLIC src ${BB}/Engine ${BB}/Driver)
@@ -34,7 +34,7 @@ target_compile_options(playback PUBLIC $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
 target_link_libraries(playback PUBLIC encoders "-framework AppKit" "-framework CoreAudio"
     "-framework CoreGraphics" "-framework Foundation" "-framework AudioToolbox" "-framework IOBluetooth"
     "-framework AVFoundation" "-framework CoreWLAN" "-framework ServiceManagement")
-add_executable(HeadphoneAudio MACOSX_BUNDLE src/ResonoAppDelegate.m)
+add_executable(HeadphoneAudio MACOSX_BUNDLE src/ResonoAppDelegate.m src/ResonoRouteReturn.m)
 target_link_libraries(HeadphoneAudio PRIVATE playback)
 
 option(BUILD_TESTING "Build hardware-independent playback tests" OFF)
