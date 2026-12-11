@@ -55,6 +55,7 @@ BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++;
 @property BOOL enabled, graph;
 @end
 @implementation PanelCheck
+- (BOOL)detailsExpanded { return NO; }
 - (NSSize)preferredContentSize { return NSMakeSize(352,200); }
 - (void)showDevice:(NSString *)d status:(NSString *)s action:(NSString *)a enabled:(BOOL)e
     streaming:(BOOL)streaming paused:(BOOL)paused kbps:(double)kbps trace:(const HABitrateTrace *)trace time:(double)time {
@@ -75,7 +76,7 @@ int main(void) {
         PanelCheck *panel = [PanelCheck new];
         [app setValue:panel forKey:@"panel"];
         selected = 1;
-        [app setValue:@"LDAC · 48 кГц" forKey:@"message"];
+        [app setValue:@"LDAC · 48 kHz" forKey:@"message"];
         [app refreshPanel:YES];
         assert([panel.action isEqual:NSLocalizedString(@"Open Sound Settings", nil)] && panel.enabled && !panel.graph);
         assert([panel.device isEqual:NSLocalizedString(@"Select your headphones", nil)] && ![panel.status containsString:@"LDAC"]);
@@ -145,6 +146,43 @@ int main(void) {
         [app tick:nil];
         assert(musicStarts == 1 && [app valueForKey:@"source"] && ![app valueForKey:@"callUID"]);
         [app ended:0];
+        ControllerCheck *retry = [ControllerCheck new];
+        retry.automaticUID = StubUID(2);
+        selected = 2;
+        [retry setValue:StubUID(2) forKey:@"uid"];
+        for (int count = 0; count < 3; count++) {
+            [retry retryAfterLoss];
+            NSTimeInterval wait = [[retry valueForKey:@"retryAfter"] timeIntervalSinceNow];
+            assert(wait > (2 << count) - 1 && wait <= (2 << count));
+            [retry setValue:nil forKey:@"retryAfter"];
+        }
+        [retry retryAfterLoss];
+        assert(![retry valueForKey:@"retryAfter"]);
+        [retry setValue:@2 forKey:@"retryCount"];
+        [retry setValue:nil forKey:@"source"];
+        [retry retryAfterLoss];
+        selected = 3;
+        [retry tick:nil];
+        assert(![retry valueForKey:@"retryAfter"] && ![[retry valueForKey:@"retryCount"] unsignedIntegerValue]);
+        selected = 2;
+        [retry setValue:@YES forKey:@"nativeFallback"];
+        NSString *suite = [@"HeadphoneAudio.CallTests." stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        PlaybackSettings *settings = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
+        id aac = [A2DPCodec remoteCodecForElement:[A2DPCodec codecWithID:CodecIDAAC].fullCapabilityElement];
+        [settings rememberCapabilities:@[aac]];
+        assert([settings selectCodec:CodecIDAAC]);
+        [retry setValue:settings forKey:@"profile"];
+        [retry setValue:@"AA-BB-CC-DD-EE-01" forKey:@"profileAddress"];
+        int before = musicStarts;
+        retry.automaticUID = nil;
+        [retry applyCodecSelection:settings];
+        assert(musicStarts == before);
+        retry.automaticUID = StubUID(2);
+        [retry applyCodecSelection:settings];
+        assert(musicStarts == before + 1);
+        [retry ended:0];
+        [defaults removePersistentDomainForName:suite];
         puts("PASS disconnected panel, delayed pair, call deferral, unplug, timeout, cancel, alternate route and wake");
     }
 }

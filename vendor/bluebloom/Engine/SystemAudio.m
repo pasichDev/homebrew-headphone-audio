@@ -1,4 +1,5 @@
 #import "SystemAudio.h"
+#include "AudioProcessing.h"
 #import "BBLog.h"
 #import "RateConverter.h"
 #import "VirtualDeviceKeepAlive.h"
@@ -12,10 +13,6 @@
 // Ring buffer capacity and maximum queue duration: when the queue exceeds the limit the oldest data is dropped, keeping latency to the headphones bounded
 static const double kRingSeconds = 2.0;
 static const double kMaxQueueSeconds = 0.40;
-// What availableFrames keeps once the queue went over kMaxQueueSeconds. Not below kPCMSourceMaxChunkSeconds, so at least
-// one arrival chunk (chunkFrames is clamped to that) stays queued
-static const double kOverflowKeepSeconds = 0.10;
-
 // Chunk size tracking (PCMSource chunkFrames): the producer (IOProc or fetch thread) keeps the sizes of the last kChunkWindow
 // non-empty chunks it received and publishes their 75th percentile. Process taps and apps on the virtual device may hand
 // sound over in IO buffers of 50-85 ms (2400/4096/4800 frames) instead of ~10 ms. A single chunk counts as at most
@@ -64,7 +61,8 @@ static NSString *StatusText(OSStatus status) {
     _Atomic uint64_t _written;
     _Atomic uint64_t _read;
     _Atomic uint64_t _overflow;
-    uint64_t _dropped;
+    _Atomic uint64_t _dropped;
+    _Atomic bool _videoMode;
     uint64_t _silentReads;
     Float64 _tapNominalRate;
     BOOL _running;
@@ -340,23 +338,25 @@ static NSString *StatusText(OSStatus status) {
     return YES;
 }
 
-- (size_t)availableFrames {
+- (size_t)queuedFrames {
+    uint64_t tail = atomic_load_explicit(&_read, memory_order_acquire);
     uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
+    return (size_t)(head - tail);
+}
+
+- (BOOL)videoMode { return atomic_load_explicit(&_videoMode, memory_order_relaxed); }
+- (void)setVideoMode:(BOOL)enabled { atomic_store_explicit(&_videoMode, enabled, memory_order_relaxed); }
+
+- (size_t)availableFrames {
     uint64_t tail = atomic_load_explicit(&_read, memory_order_relaxed);
+    uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
     size_t available = (size_t)(head - tail);
-    size_t limit = (size_t)(_format.mSampleRate * kMaxQueueSeconds);
-    if (available > limit) {
-        // Streaming cannot keep up (link congested): drop the oldest data. The dropout has happened anyway, so keep only
-        // kOverflowKeepSeconds (at least one arrival chunk, see there; half the limit at most): keeping half the limit
-        // (200 ms) left more stale audio than a headphone jitter buffer holds (about 170 ms), still to be sent late at
-        // catch-up pace
-        size_t keep = MIN((size_t)(_format.mSampleRate * kOverflowKeepSeconds), limit / 2);
-        size_t skip = available - keep;
+    size_t skip = HACaptureFramesToTrim(_format.mSampleRate, self.chunkFrames, available, self.videoMode);
+    if (skip) {
         atomic_store_explicit(&_read, tail + skip, memory_order_release);
         _dropped += skip;
-        available -= skip;
     }
-    return available;
+    return available - skip;
 }
 
 - (size_t)chunkFrames {

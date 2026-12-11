@@ -1,4 +1,5 @@
 #import "PlaybackPanel.h"
+#import "PlaybackDetails.h"
 #include <math.h>
 
 static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
@@ -50,6 +51,8 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     MeterView *_meter;
     TraceView *_trace;
     NSStackView *_stack;
+    NSButton *_disclosure;
+    PlaybackDetails *_details;
 }
 - (instancetype)initWithTarget:(id)target action:(SEL)action {
     if ((self = [super initWithNibName:nil bundle:nil])) { _target = target; _action = action; }
@@ -123,6 +126,54 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     _button.keyEquivalent = @"\r";
     [_stack addArrangedSubview:_button];
     [_button.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
+
+    _disclosure = [NSButton buttonWithTitle:NSLocalizedString(@"Connection details", nil)
+                                     target:self action:@selector(toggleDetails:)];
+    _disclosure.bordered = NO;
+    _disclosure.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _disclosure.contentTintColor = NSColor.secondaryLabelColor;
+    _disclosure.imagePosition = NSImageLeading;
+    _disclosure.alignment = NSTextAlignmentLeft;
+    _disclosure.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
+    [_disclosure setAccessibilityExpanded:NO];
+    [_stack addArrangedSubview:_disclosure];
+    [_stack setCustomSpacing:9 afterView:_button];
+    [_disclosure.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
+
+    _details = [[PlaybackDetails alloc] initWithFrame:NSZeroRect];
+    __weak PlaybackPanel *weakSelf = self;
+    _details.codecItems = ^{ return weakSelf.codecItems ? weakSelf.codecItems() : @[]; };
+    _details.ldacQualityItems = ^{ return weakSelf.ldacQualityItems ? weakSelf.ldacQualityItems() : @[]; };
+    _details.dspChanged = ^(BOOL video,double frequency,double gain,double q) {
+        if (weakSelf.dspChanged) weakSelf.dspChanged(video,frequency,gain,q);
+    };
+    _details.layoutChanged = ^{ [weakSelf fitPanel]; if (weakSelf.detailsChanged) weakSelf.detailsChanged(); };
+    [_stack addArrangedSubview:_details];
+    _details.hidden = YES;
+    [_details.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
+}
+- (BOOL)detailsExpanded { return _details != nil && !_details.hidden; }
+- (void)toggleDetails:(id)sender {
+    BOOL opening = !self.detailsExpanded;
+    _details.hidden = !opening;
+    [_disclosure setAccessibilityExpanded:opening];
+    _disclosure.image = [NSImage imageWithSystemSymbolName:opening ? @"chevron.down" : @"chevron.right" accessibilityDescription:nil];
+    if (self.detailsChanged) self.detailsChanged();
+    [self fitPanel];
+}
+- (void)showDetailsWithCapabilities:(NSArray<NSString *> *)lines health:(NSArray<NSString *> *)health {
+    (void)self.view;
+    [_details updateCapabilities:lines health:health];
+    [self fitPanel];
+}
+- (void)showDSPWithVideo:(BOOL)video frequency:(double)frequency gain:(double)gain q:(double)q editable:(BOOL)editable {
+    (void)self.view;
+    [_details updateVideo:video frequency:frequency gain:gain q:q editable:editable && self.dspChanged != nil];
+}
+- (void)fitPanel {
+    [self.view layoutSubtreeIfNeeded];
+    NSSize size = NSMakeSize(352, ceil(_stack.fittingSize.height) + 35);
+    if (!NSEqualSizes(size, self.preferredContentSize)) self.preferredContentSize = size;
 }
 - (void)openOptions:(NSButton *)button {
     NSMenu *menu = [NSMenu new];
@@ -150,8 +201,6 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
         _trace.time = time;
         _trace.needsDisplay = YES;
     }
-    [self.view layoutSubtreeIfNeeded];
-    NSSize size = NSMakeSize(352, ceil(_stack.fittingSize.height) + 35);
-    if (!NSEqualSizes(size, self.preferredContentSize)) self.preferredContentSize = size;
+    [self fitPanel];
 }
 @end

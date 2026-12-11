@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS version")
-project(HeadphoneAudio VERSION 0.2.1 LANGUAGES C OBJC)
+project(HeadphoneAudio VERSION 0.3.0 LANGUAGES C OBJC)
 
 set(BB vendor/bluebloom)
 set(DEPS ${BB}/third_party)
@@ -26,19 +26,32 @@ else()
     list(FILTER engine EXCLUDE REGEX "/Codec(LDAC|AptX)\\.m$")
 endif()
 add_library(playback OBJECT src/Diagnostics.m src/Route.m src/OutputVolume.m src/Liberty5.m
-    src/PlaybackPanel.m src/BitrateTrace.c src/CodecCheck.m ${engine})
+    src/PlaybackPanel.m src/PlaybackDetails.m src/PlaybackSettings.m src/AppMenu.m
+    src/AudioProcessing.c src/BitrateTrace.c src/CodecCheck.m ${engine})
 target_compile_definitions(playback PUBLIC HA_EXTENDED_CODECS=$<BOOL:${HEADPHONE_EXTENDED_CODECS}>)
 target_include_directories(playback PUBLIC src ${BB}/Engine ${BB}/Driver)
 target_compile_options(playback PUBLIC $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
 target_link_libraries(playback PUBLIC encoders "-framework AppKit" "-framework CoreAudio"
     "-framework CoreGraphics" "-framework Foundation" "-framework AudioToolbox" "-framework IOBluetooth"
-    "-framework AVFoundation" "-framework CoreWLAN")
+    "-framework AVFoundation" "-framework CoreWLAN" "-framework ServiceManagement")
 add_executable(HeadphoneAudio MACOSX_BUNDLE src/App.m)
 target_link_libraries(HeadphoneAudio PRIVATE playback)
 
 option(BUILD_TESTING "Build hardware-independent playback tests" OFF)
 include(CTest)
 if(BUILD_TESTING)
+    foreach(suite PlaybackSettings AudioProcessing MediaProcessing)
+        if(suite STREQUAL "AudioProcessing")
+            set(extension c)
+        else()
+            set(extension m)
+        endif()
+        add_executable(${suite}Tests tests/${suite}Tests.${extension})
+        target_link_libraries(${suite}Tests PRIVATE playback)
+        target_compile_options(${suite}Tests PRIVATE -UNDEBUG)
+        add_test(NAME ${suite} COMMAND ${suite}Tests)
+    endforeach()
+
     add_executable(call-tests tests/CallTests.m)
     target_link_libraries(call-tests PRIVATE playback)
     target_compile_options(call-tests PRIVATE -UNDEBUG)
@@ -63,7 +76,8 @@ endif()
 
 set_target_properties(HeadphoneAudio PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist")
 foreach(language en uk)
-    set(strings resources/${language}.lproj/Localizable.strings resources/${language}.lproj/InfoPlist.strings)
+    set(strings resources/${language}.lproj/Localizable.strings resources/${language}.lproj/InfoPlist.strings
+        resources/${language}.lproj/AppMenu.strings)
     set_source_files_properties(${strings} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${language}.lproj")
     target_sources(HeadphoneAudio PRIVATE ${strings})
 endforeach()

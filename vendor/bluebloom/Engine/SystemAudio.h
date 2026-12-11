@@ -15,6 +15,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) double sampleRate;
 @property (nonatomic, readonly) NSString *formatDescription;
 @property (nonatomic, readonly) uint64_t capturedFrames;
+// Read-only sampling for the UI; unlike availableFrames this never advances the ring.
+@property (nonatomic, readonly) size_t queuedFrames;
+@property (atomic) BOOL videoMode;
 @property (nonatomic, readonly) uint64_t droppedFrames;
 @property (nonatomic, readonly) uint64_t silentReads;
 // Seconds since the last non-zero sample was captured; seconds since start if there has never been sound

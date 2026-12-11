@@ -1,0 +1,17 @@
+"Review login permission…" = "Review login permission…";
+"Launch at login" = "Launch at login";
+"Check for updates automatically" = "Check for updates automatically";
+"Check for updates…" = "Check for updates…";
+"Version %@ is available" = "Version %@ is available";
+"You are up to date" = "You are up to date";
+"Could not check for updates" = "Could not check for updates";
+"Open the release notes for installation details. For Homebrew installations, run brew upgrade pasichdev/headphone-audio/headphone-audio." = "Open the release notes for installation details. For Homebrew installations, run brew upgrade pasichdev/headphone-audio/headphone-audio.";
+"Installed %@ · latest stable %@" = "Installed %@ · latest stable %@";
+"Check your internet connection or open the releases page." = "Check your internet connection or open the releases page.";
+"Open releases" = "Open releases";
+"Close" = "Close";
+"Noise control" = "Noise control";
+"Noise cancellation" = "Noise cancellation";
+"Transparency" = "Transparency";
+"Normal" = "Normal";
+"Battery · %ld%%" = "Battery · %ld%%";

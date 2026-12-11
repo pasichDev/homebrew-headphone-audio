@@ -326,6 +326,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
         _failedCodecs = [NSMutableDictionary dictionary];
         _unsettableRates = [NSMutableSet set];
         _options = [CodecOptions new];
+        _equalizerBand = HAEQDefaultBand();
         _useGetAllCapabilities = YES;
         _batteryPercent = -1;
     }
@@ -1238,7 +1239,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         }
         case kSigDelayReport:
             // Delay is big-endian 16-bit in units of 0.1ms: BlueZ avdtp.c struct delay_req and L2054 ntohs(req->delay)
-            if (length >= 3) {
+            if (length >= 3 && seid == kLocalSeid && _configuredDelayReporting) {
                 _headsetDelayMs = (payload[1] << 8 | payload[2]) / 10.0;
                 BBLog(@"  Headphones report playback delay %.1f ms", _headsetDelayMs);
             }
@@ -1423,14 +1424,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 - (void)capabilitiesDone {
     NSMutableArray<RemoteCodec *> *codecs = [NSMutableArray array];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    NSMutableSet<NSData *> *seen = [NSMutableSet set];
     for (SinkEndpoint *endpoint in _endpoints) {
-        if (!endpoint.codecElement) continue;
+        if (!endpoint.codecElement || [seen containsObject:endpoint.codecElement]) continue;
+        [seen addObject:endpoint.codecElement];
         RemoteCodec *codec = [A2DPCodec remoteCodecForElement:endpoint.codecElement];
-        // One codec may have several endpoints (the XM4 keeps two sets per codec for multipoint); report it once; endpoint
-        // selection tries endpoints one by one separately
-        if ([names containsObject:codec.name]) continue;
         [codecs addObject:codec];
-        [names addObject:codec.name];
+        if (![names containsObject:codec.name]) [names addObject:codec.name];
     }
     _remoteCodecs = codecs;
     BBLog(@"Result: the headphones declare %@", names.count ? [names componentsJoinedByString:@", "] : @"(no audio Sink endpoint)");
@@ -1478,13 +1478,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     }
     NSMutableArray<SinkEndpoint *> *candidates = [NSMutableArray array];
     for (CodecID codec in order) {
-        SinkEndpoint *best = nil;
+        // Endpoints for one codec may offer different rates and channel modes. Try all
+        // of them, preferring endpoints that are free and did not report busy.
+        NSMutableArray<SinkEndpoint *> *busy = [NSMutableArray array];
+        NSMutableArray<SinkEndpoint *> *inUse = [NSMutableArray array];
         for (SinkEndpoint *endpoint in _endpoints) {
             if (![endpoint.codec.identifier isEqualToString:codec]) continue;
-            // Several endpoints for one codec (e.g. SEID 3 and 6 on WH-1000XM4): prefer one not in use and not reported busy this time
-            if (!best || (best.inUse && !endpoint.inUse) || (best.busy && !endpoint.busy && !endpoint.inUse)) best = endpoint;
+            if (endpoint.inUse) [inUse addObject:endpoint];
+            else if (endpoint.busy) [busy addObject:endpoint];
+            else [candidates addObject:endpoint];
         }
-        if (best) [candidates addObject:best];
+        [candidates addObjectsFromArray:busy];
+        [candidates addObjectsFromArray:inUse];
     }
     // A process tap follows the system output device, so its sample rate cannot be changed; the virtual device is set by this
     // session (except values already tried and found unsettable, and all of them while another program holds the device
@@ -1535,6 +1540,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             if (configuration) {
                 choice.endpoint = endpoint;
                 choice.configuration = configuration;
+                if ([choice.fallbackCodec isEqual:codec]) {
+                    choice.fallbackCodec = nil;
+                    choice.fallbackReason = CodecFallbackNone;
+                }
                 break;
             }
             reason = CodecFallbackUnsupportedRate;
@@ -1639,6 +1648,7 @@ static NSString *ProcessLabel(pid_t pid) {
 - (void)sendConfiguration:(CodecConfiguration *)configuration endpoint:(SinkEndpoint *)endpoint {
     if (endpoint != _chosen) _configureRetries = 0;
     _chosen = endpoint;
+    _headsetDelayMs = 0;
     _codec = endpoint.codec;
     _configuration = configuration;
     NSMutableData *request = [NSMutableData data];
@@ -1735,10 +1745,8 @@ static const double kQuietPollInterval = 0.02;
 
 // Another endpoint with the same codec that is not in use and has not reported busy this time
 - (nullable SinkEndpoint *)idleEndpointLike:(SinkEndpoint *)endpoint {
-    for (SinkEndpoint *other in _endpoints) {
-        if (other != endpoint && other.codec == endpoint.codec && !other.inUse && !other.busy) return other;
-    }
-    return nil;
+    SinkEndpoint *other = [self chooseCodec].endpoint;
+    return other != endpoint && other.codec == endpoint.codec && !other.inUse && !other.busy ? other : nil;
 }
 
 - (void)open {
@@ -1923,6 +1931,8 @@ static const double kQuietPollInterval = 0.02;
             return;
         }
         _streamer = [[MediaStreamer alloc] initWithSocket:_media rate:_configuration.sampleRate source:source encoder:encoder label:_codec.displayName];
+        _streamer.equalizerBand = _equalizerBand;
+        _streamer.videoMode = _videoMode;
         __weak typeof(self) weakSelf = self;
         _streamer.failureHandler = ^(NSString *reason) { [weakSelf encoderFailed:reason]; };
         _streamer.stallHandler = ^(double maxKbps) { [weakSelf mediaStalled:maxKbps]; };
@@ -1956,6 +1966,22 @@ static const double kQuietPollInterval = 0.02;
         dispatch_resume(_idleTimer);
     }
 }
+
+- (void)setEqualizerBand:(HAEQBand)band {
+    _equalizerBand = HAEQNormalizeBand(band);
+    _streamer.equalizerBand = _equalizerBand;
+}
+
+- (void)setVideoMode:(BOOL)videoMode {
+    _videoMode = videoMode;
+    _streamer.videoMode = videoMode;
+}
+
+- (HAMediaHealth)health {
+    return _streamer ? _streamer.health : (HAMediaHealth){0};
+}
+
+- (BOOL)hasMediaHealth { return self.health.available; }
 
 - (double)recentKbps {
     return _state == SourceStateStreaming ? _streamer.recentKbps : 0;

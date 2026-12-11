@@ -1,8 +1,16 @@
 diff --git a/Engine/A2DPSource.h b/Engine/A2DPSource.h
-index 39556a0..e7d322c 100644
+index 39556a0..c2e28ae 100644
 --- a/Engine/A2DPSource.h
 +++ b/Engine/A2DPSource.h
-@@ -59,6 +59,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+@@ -6,6 +6,7 @@
+ #import <Foundation/Foundation.h>
+ #import <IOBluetooth/IOBluetooth.h>
+ #import "A2DPCodec.h"
++#import "AudioProcessing.h"
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -59,6 +60,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
  - (instancetype)initWithDevice:(IOBluetoothDevice *)device mode:(SourceMode)mode rate:(double)rate file:(nullable NSString *)file
                         seconds:(double)seconds systemAudio:(BOOL)systemAudio;
  @property (nonatomic) BOOL useVirtualDevice;
@@ -11,11 +19,31 @@ index 39556a0..e7d322c 100644
  // Codec options; while streaming use updateOptions: instead
  @property (nonatomic, copy) CodecOptions *options;
  // YES: don't ask bluetoothd to connect, wait until the link comes up by itself (the headphones power on and connect to this Mac,
+@@ -88,6 +91,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+ @property (nonatomic, readonly) CodecFallbackReason fallbackReason;
+ // Over-the-air bitrate over the last 1 second (kbps); 0 when not streaming
+ @property (nonatomic, readonly) double recentKbps;
++// Media controls apply to the current streamer and survive reconfiguration.
++@property (nonatomic) HAEQBand equalizerBand;
++@property (nonatomic) BOOL videoMode;
++@property (nonatomic, readonly) HAMediaHealth health;
++@property (nonatomic, readonly) BOOL hasMediaHealth;
+ // Captured audio thrown away because the link could not carry it in time, in seconds, counted since the capture started (it
+ // starts again with a new session); what is heard as dropouts. 0 without live capture
+ @property (nonatomic, readonly) double droppedSeconds;
 diff --git a/Engine/A2DPSource.m b/Engine/A2DPSource.m
-index 5ac9995..7cf9ba8 100644
+index 5ac9995..e0dd98d 100644
 --- a/Engine/A2DPSource.m
 +++ b/Engine/A2DPSource.m
-@@ -372,18 +372,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -326,6 +326,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
+         _failedCodecs = [NSMutableDictionary dictionary];
+         _unsettableRates = [NSMutableSet set];
+         _options = [CodecOptions new];
++        _equalizerBand = HAEQDefaultBand();
+         _useGetAllCapabilities = YES;
+         _batteryPercent = -1;
+     }
+@@ -372,18 +373,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
      _audioGuard = [[HeadsetAudioGuard alloc] initWithAddress:_device.addressString];
      _audioGuard.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
      [_audioGuard start];
@@ -59,7 +87,122 @@ index 5ac9995..7cf9ba8 100644
      __weak typeof(self) weakSelf = self;
      void (^watchSession)(ClassicSession *, BOOL) = ^(ClassicSession *session, BOOL critical) {
          NSString *label = session.label;
-@@ -2331,6 +2348,7 @@ static const double kQuietPollInterval = 0.02;
+@@ -1221,7 +1239,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+         }
+         case kSigDelayReport:
+             // Delay is big-endian 16-bit in units of 0.1ms: BlueZ avdtp.c struct delay_req and L2054 ntohs(req->delay)
+-            if (length >= 3) {
++            if (length >= 3 && seid == kLocalSeid && _configuredDelayReporting) {
+                 _headsetDelayMs = (payload[1] << 8 | payload[2]) / 10.0;
+                 BBLog(@"  Headphones report playback delay %.1f ms", _headsetDelayMs);
+             }
+@@ -1406,14 +1424,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+ - (void)capabilitiesDone {
+     NSMutableArray<RemoteCodec *> *codecs = [NSMutableArray array];
+     NSMutableArray<NSString *> *names = [NSMutableArray array];
++    NSMutableSet<NSData *> *seen = [NSMutableSet set];
+     for (SinkEndpoint *endpoint in _endpoints) {
+-        if (!endpoint.codecElement) continue;
++        if (!endpoint.codecElement || [seen containsObject:endpoint.codecElement]) continue;
++        [seen addObject:endpoint.codecElement];
+         RemoteCodec *codec = [A2DPCodec remoteCodecForElement:endpoint.codecElement];
+-        // One codec may have several endpoints (the XM4 keeps two sets per codec for multipoint); report it once; endpoint
+-        // selection tries endpoints one by one separately
+-        if ([names containsObject:codec.name]) continue;
+         [codecs addObject:codec];
+-        [names addObject:codec.name];
++        if (![names containsObject:codec.name]) [names addObject:codec.name];
+     }
+     _remoteCodecs = codecs;
+     BBLog(@"Result: the headphones declare %@", names.count ? [names componentsJoinedByString:@", "] : @"(no audio Sink endpoint)");
+@@ -1461,13 +1478,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+     }
+     NSMutableArray<SinkEndpoint *> *candidates = [NSMutableArray array];
+     for (CodecID codec in order) {
+-        SinkEndpoint *best = nil;
++        // Endpoints for one codec may offer different rates and channel modes. Try all
++        // of them, preferring endpoints that are free and did not report busy.
++        NSMutableArray<SinkEndpoint *> *busy = [NSMutableArray array];
++        NSMutableArray<SinkEndpoint *> *inUse = [NSMutableArray array];
+         for (SinkEndpoint *endpoint in _endpoints) {
+             if (![endpoint.codec.identifier isEqualToString:codec]) continue;
+-            // Several endpoints for one codec (e.g. SEID 3 and 6 on WH-1000XM4): prefer one not in use and not reported busy this time
+-            if (!best || (best.inUse && !endpoint.inUse) || (best.busy && !endpoint.busy && !endpoint.inUse)) best = endpoint;
++            if (endpoint.inUse) [inUse addObject:endpoint];
++            else if (endpoint.busy) [busy addObject:endpoint];
++            else [candidates addObject:endpoint];
+         }
+-        if (best) [candidates addObject:best];
++        [candidates addObjectsFromArray:busy];
++        [candidates addObjectsFromArray:inUse];
+     }
+     // A process tap follows the system output device, so its sample rate cannot be changed; the virtual device is set by this
+     // session (except values already tried and found unsettable, and all of them while another program holds the device
+@@ -1518,6 +1540,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+             if (configuration) {
+                 choice.endpoint = endpoint;
+                 choice.configuration = configuration;
++                if ([choice.fallbackCodec isEqual:codec]) {
++                    choice.fallbackCodec = nil;
++                    choice.fallbackReason = CodecFallbackNone;
++                }
+                 break;
+             }
+             reason = CodecFallbackUnsupportedRate;
+@@ -1622,6 +1648,7 @@ static NSString *ProcessLabel(pid_t pid) {
+ - (void)sendConfiguration:(CodecConfiguration *)configuration endpoint:(SinkEndpoint *)endpoint {
+     if (endpoint != _chosen) _configureRetries = 0;
+     _chosen = endpoint;
++    _headsetDelayMs = 0;
+     _codec = endpoint.codec;
+     _configuration = configuration;
+     NSMutableData *request = [NSMutableData data];
+@@ -1718,10 +1745,8 @@ static const double kQuietPollInterval = 0.02;
+ 
+ // Another endpoint with the same codec that is not in use and has not reported busy this time
+ - (nullable SinkEndpoint *)idleEndpointLike:(SinkEndpoint *)endpoint {
+-    for (SinkEndpoint *other in _endpoints) {
+-        if (other != endpoint && other.codec == endpoint.codec && !other.inUse && !other.busy) return other;
+-    }
+-    return nil;
++    SinkEndpoint *other = [self chooseCodec].endpoint;
++    return other != endpoint && other.codec == endpoint.codec && !other.inUse && !other.busy ? other : nil;
+ }
+ 
+ - (void)open {
+@@ -1906,6 +1931,8 @@ static const double kQuietPollInterval = 0.02;
+             return;
+         }
+         _streamer = [[MediaStreamer alloc] initWithSocket:_media rate:_configuration.sampleRate source:source encoder:encoder label:_codec.displayName];
++        _streamer.equalizerBand = _equalizerBand;
++        _streamer.videoMode = _videoMode;
+         __weak typeof(self) weakSelf = self;
+         _streamer.failureHandler = ^(NSString *reason) { [weakSelf encoderFailed:reason]; };
+         _streamer.stallHandler = ^(double maxKbps) { [weakSelf mediaStalled:maxKbps]; };
+@@ -1940,6 +1967,22 @@ static const double kQuietPollInterval = 0.02;
+     }
+ }
+ 
++- (void)setEqualizerBand:(HAEQBand)band {
++    _equalizerBand = HAEQNormalizeBand(band);
++    _streamer.equalizerBand = _equalizerBand;
++}
++
++- (void)setVideoMode:(BOOL)videoMode {
++    _videoMode = videoMode;
++    _streamer.videoMode = videoMode;
++}
++
++- (HAMediaHealth)health {
++    return _streamer ? _streamer.health : (HAMediaHealth){0};
++}
++
++- (BOOL)hasMediaHealth { return self.health.available; }
++
+ - (double)recentKbps {
+     return _state == SourceStateStreaming ? _streamer.recentKbps : 0;
+ }
+@@ -2331,6 +2374,7 @@ static const double kQuietPollInterval = 0.02;
      if (_stopping) return;
      _stopping = YES;
      _exitCode = exitCode;
@@ -139,11 +282,155 @@ index c733bda..64c260e 100644
                                      guardKey:A2DPGuardKey(self.identifier, options) error:error];
  }
  
+diff --git a/Engine/MediaStreamer.h b/Engine/MediaStreamer.h
+index bcf2ab7..db34087 100644
+--- a/Engine/MediaStreamer.h
++++ b/Engine/MediaStreamer.h
+@@ -7,6 +7,7 @@
+ #import "A2DPCodec.h"
+ #import "ClassicXPC.h"
+ #import "PCMSource.h"
++#include "AudioProcessing.h"
+ 
+ NS_ASSUME_NONNULL_BEGIN
+ 
+@@ -20,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
+ @property (nonatomic, copy, nullable) void (^stallHandler)(double maxKbps);
+ // Bitrate actually written into the media channel over the last second (kbps, including RTP headers); readable from any thread
+ @property (nonatomic, readonly) double recentKbps;
++@property (nonatomic) HAEQBand equalizerBand;
++@property (nonatomic) BOOL videoMode;
++@property (nonatomic, readonly) HAMediaHealth health;
+ @property (nonatomic, readonly) id<A2DPEncoder> encoder;
+ 
+ - (instancetype)initWithSocket:(L2CAPSocket *)socket rate:(double)rate source:(id<PCMSource>)source
+diff --git a/Engine/MediaStreamer.m b/Engine/MediaStreamer.m
+index 058150b..0bc2e58 100644
+--- a/Engine/MediaStreamer.m
++++ b/Engine/MediaStreamer.m
+@@ -128,6 +128,10 @@ static void *MediaThreadMain(void *context) {
+ @implementation MediaStreamer {
+     L2CAPSocket *_socket;
+     double _rate;
++    HAEqualizer _eq;
++    SystemAudioSource *_liveCapture;
++    uint64_t _initialCaptureDrops;
++    BOOL _videoMode;
+     id<PCMSource> _source;
+     NSString *_label;
+     // Threading. _lock guards everything below, the encoder and the handlers. The media thread holds it while it pumps and
+@@ -199,6 +203,11 @@ static void *MediaThreadMain(void *context) {
+     if ((self = [super init])) {
+         _socket = socket;
+         _rate = rate;
++        HAEQInitialize(&_eq, rate);
++        if ([source isKindOfClass:SystemAudioSource.class]) {
++            _liveCapture = (SystemAudioSource *)source;
++            _initialCaptureDrops = _liveCapture.droppedFrames;
++        }
+         _source = source;
+         _encoder = encoder;
+         _label = [label copy];
+@@ -240,6 +249,45 @@ static void *MediaThreadMain(void *context) {
+     return _recentKbps;
+ }
+ 
++- (HAEQBand)equalizerBand {
++    pthread_mutex_lock(&_lock);
++    HAEQBand band = _eq.band;
++    pthread_mutex_unlock(&_lock);
++    return band;
++}
++- (void)setEqualizerBand:(HAEQBand)band {
++    pthread_mutex_lock(&_lock);
++    HAEQSetBand(&_eq, band);
++    pthread_mutex_unlock(&_lock);
++}
++- (BOOL)videoMode {
++    pthread_mutex_lock(&_lock);
++    BOOL value = _videoMode;
++    pthread_mutex_unlock(&_lock);
++    return value;
++}
++- (void)setVideoMode:(BOOL)enabled {
++    pthread_mutex_lock(&_lock);
++    _videoMode = enabled;
++    _liveCapture.videoMode = enabled;
++    pthread_mutex_unlock(&_lock);
++}
++- (HAMediaHealth)health {
++    pthread_mutex_lock(&_lock);
++    double packetFrames = _framesPerPacket > 0 ? _framesPerPacket : _encoder.framesPerCall;
++    double queued = _liveCapture.queuedFrames + _framesSincePacket + packetFrames * _pending.count;
++    HAMediaHealth snapshot = {
++        .available = _packets > 0 || _blockedWrites > 0 || _failedWrites > 0,
++        .packetsSent = _packets,
++        .blockedWrites = _blockedWrites,
++        .writeFailures = _failedWrites,
++        .droppedFrames = _droppedFrames + (_liveCapture.droppedFrames - _initialCaptureDrops),
++        .queuedMs = _rate > 0 ? 1000 * queued / _rate : 0
++    };
++    pthread_mutex_unlock(&_lock);
++    return snapshot;
++}
++
+ - (id<A2DPEncoder>)encoder {
+     pthread_mutex_lock(&_lock);
+     id<A2DPEncoder> encoder = _encoder;
+@@ -678,6 +726,7 @@ static void *MediaThreadMain(void *context) {
+     _framesSincePacket += perCall;
+     uint64_t begin = mach_absolute_time();
+     NSString *error = nil;
++    HAEQProcess(&_eq, pcm, perCall);
+     NSArray<NSData *> *packets = [_encoder encode:pcm error:&error];
+     double seconds = BBTicksToSeconds(mach_absolute_time() - begin);
+     if (!packets) {
+diff --git a/Engine/SystemAudio.h b/Engine/SystemAudio.h
+index 311a282..b7004a3 100644
+--- a/Engine/SystemAudio.h
++++ b/Engine/SystemAudio.h
+@@ -15,6 +15,9 @@ NS_ASSUME_NONNULL_BEGIN
+ @property (nonatomic, readonly) double sampleRate;
+ @property (nonatomic, readonly) NSString *formatDescription;
+ @property (nonatomic, readonly) uint64_t capturedFrames;
++// Read-only sampling for the UI; unlike availableFrames this never advances the ring.
++@property (nonatomic, readonly) size_t queuedFrames;
++@property (atomic) BOOL videoMode;
+ @property (nonatomic, readonly) uint64_t droppedFrames;
+ @property (nonatomic, readonly) uint64_t silentReads;
+ // Seconds since the last non-zero sample was captured; seconds since start if there has never been sound
 diff --git a/Engine/SystemAudio.m b/Engine/SystemAudio.m
-index b8375d6..38e7a91 100644
+index b8375d6..52c671f 100644
 --- a/Engine/SystemAudio.m
 +++ b/Engine/SystemAudio.m
-@@ -135,6 +135,7 @@ static NSString *StatusText(OSStatus status) {
+@@ -1,4 +1,5 @@
+ #import "SystemAudio.h"
++#include "AudioProcessing.h"
+ #import "BBLog.h"
+ #import "RateConverter.h"
+ #import "VirtualDeviceKeepAlive.h"
+@@ -12,10 +13,6 @@
+ // Ring buffer capacity and maximum queue duration: when the queue exceeds the limit the oldest data is dropped, keeping latency to the headphones bounded
+ static const double kRingSeconds = 2.0;
+ static const double kMaxQueueSeconds = 0.40;
+-// What availableFrames keeps once the queue went over kMaxQueueSeconds. Not below kPCMSourceMaxChunkSeconds, so at least
+-// one arrival chunk (chunkFrames is clamped to that) stays queued
+-static const double kOverflowKeepSeconds = 0.10;
+-
+ // Chunk size tracking (PCMSource chunkFrames): the producer (IOProc or fetch thread) keeps the sizes of the last kChunkWindow
+ // non-empty chunks it received and publishes their 75th percentile. Process taps and apps on the virtual device may hand
+ // sound over in IO buffers of 50-85 ms (2400/4096/4800 frames) instead of ~10 ms. A single chunk counts as at most
+@@ -64,7 +61,8 @@ static NSString *StatusText(OSStatus status) {
+     _Atomic uint64_t _written;
+     _Atomic uint64_t _read;
+     _Atomic uint64_t _overflow;
+-    uint64_t _dropped;
++    _Atomic uint64_t _dropped;
++    _Atomic bool _videoMode;
+     uint64_t _silentReads;
+     Float64 _tapNominalRate;
+     BOOL _running;
+@@ -135,6 +133,7 @@ static NSString *StatusText(OSStatus status) {
          [self stop];
          return nil;
      }
@@ -151,7 +438,7 @@ index b8375d6..38e7a91 100644
      // Observed: the tap reports a nominal 48000, but data arrives on the clock of the aggregate device (i.e. the default output device); with the speakers at 44100 it really is 44100.
      // Use the aggregate device's actual sample rate; otherwise the rate configured on the headphones is too high and their buffer keeps underrunning, causing dropouts
      AudioObjectPropertyAddress rateAddress = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-@@ -148,7 +149,6 @@ static NSString *StatusText(OSStatus status) {
+@@ -148,7 +147,6 @@ static NSString *StatusText(OSStatus status) {
      }
      _tapNominalRate = _format.mSampleRate;
      _format.mSampleRate = deviceRate;
@@ -159,6 +446,43 @@ index b8375d6..38e7a91 100644
      _sourceName = [NSString stringWithFormat:@"system audio tap (nominal %.0f Hz, actual output device clock used)", _tapNominalRate];
  
      _capacity = (size_t)(_format.mSampleRate * kRingSeconds);
+@@ -340,23 +338,25 @@ static NSString *StatusText(OSStatus status) {
+     return YES;
+ }
+ 
+-- (size_t)availableFrames {
++- (size_t)queuedFrames {
++    uint64_t tail = atomic_load_explicit(&_read, memory_order_acquire);
+     uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
++    return (size_t)(head - tail);
++}
++
++- (BOOL)videoMode { return atomic_load_explicit(&_videoMode, memory_order_relaxed); }
++- (void)setVideoMode:(BOOL)enabled { atomic_store_explicit(&_videoMode, enabled, memory_order_relaxed); }
++
++- (size_t)availableFrames {
+     uint64_t tail = atomic_load_explicit(&_read, memory_order_relaxed);
++    uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
+     size_t available = (size_t)(head - tail);
+-    size_t limit = (size_t)(_format.mSampleRate * kMaxQueueSeconds);
+-    if (available > limit) {
+-        // Streaming cannot keep up (link congested): drop the oldest data. The dropout has happened anyway, so keep only
+-        // kOverflowKeepSeconds (at least one arrival chunk, see there; half the limit at most): keeping half the limit
+-        // (200 ms) left more stale audio than a headphone jitter buffer holds (about 170 ms), still to be sent late at
+-        // catch-up pace
+-        size_t keep = MIN((size_t)(_format.mSampleRate * kOverflowKeepSeconds), limit / 2);
+-        size_t skip = available - keep;
++    size_t skip = HACaptureFramesToTrim(_format.mSampleRate, self.chunkFrames, available, self.videoMode);
++    if (skip) {
+         atomic_store_explicit(&_read, tail + skip, memory_order_release);
+         _dropped += skip;
+-        available -= skip;
+     }
+-    return available;
++    return available - skip;
+ }
+ 
+ - (size_t)chunkFrames {
 diff --git a/Engine/VirtualDeviceKeepAlive.h b/Engine/VirtualDeviceKeepAlive.h
 index 6c83b9e..664f289 100644
 --- a/Engine/VirtualDeviceKeepAlive.h

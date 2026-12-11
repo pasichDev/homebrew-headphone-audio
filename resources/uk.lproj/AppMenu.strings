@@ -1,0 +1,17 @@
+"Review login permission…" = "Переглянути дозвіл на автозапуск…";
+"Launch at login" = "Відкривати після входу";
+"Check for updates automatically" = "Автоматично перевіряти оновлення";
+"Check for updates…" = "Перевірити оновлення…";
+"Version %@ is available" = "Доступна версія %@";
+"You are up to date" = "У вас актуальна версія";
+"Could not check for updates" = "Не вдалося перевірити оновлення";
+"Open the release notes for installation details. For Homebrew installations, run brew upgrade pasichdev/headphone-audio/headphone-audio." = "Інструкції зі встановлення є в описі релізу. Для оновлення через Homebrew виконайте brew upgrade pasichdev/headphone-audio/headphone-audio.";
+"Installed %@ · latest stable %@" = "Встановлено %@ · остання стабільна версія %@";
+"Check your internet connection or open the releases page." = "Перевірте інтернет-з’єднання або відкрийте сторінку релізів.";
+"Open releases" = "Відкрити релізи";
+"Close" = "Закрити";
+"Noise control" = "Керування шумом";
+"Noise cancellation" = "Шумозаглушення";
+"Transparency" = "Прозорість";
+"Normal" = "Звичайний режим";
+"Battery · %ld%%" = "Заряд · %ld%%";

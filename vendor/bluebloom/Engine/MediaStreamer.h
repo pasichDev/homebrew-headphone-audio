@@ -7,6 +7,7 @@
 #import "A2DPCodec.h"
 #import "ClassicXPC.h"
 #import "PCMSource.h"
+#include "AudioProcessing.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -20,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^stallHandler)(double maxKbps);
 // Bitrate actually written into the media channel over the last second (kbps, including RTP headers); readable from any thread
 @property (nonatomic, readonly) double recentKbps;
+@property (nonatomic) HAEQBand equalizerBand;
+@property (nonatomic) BOOL videoMode;
+@property (nonatomic, readonly) HAMediaHealth health;
 @property (nonatomic, readonly) id<A2DPEncoder> encoder;
 
 - (instancetype)initWithSocket:(L2CAPSocket *)socket rate:(double)rate source:(id<PCMSource>)source

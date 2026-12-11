@@ -128,6 +128,10 @@ static void *MediaThreadMain(void *context) {
 @implementation MediaStreamer {
     L2CAPSocket *_socket;
     double _rate;
+    HAEqualizer _eq;
+    SystemAudioSource *_liveCapture;
+    uint64_t _initialCaptureDrops;
+    BOOL _videoMode;
     id<PCMSource> _source;
     NSString *_label;
     // Threading. _lock guards everything below, the encoder and the handlers. The media thread holds it while it pumps and
@@ -199,6 +203,11 @@ static void *MediaThreadMain(void *context) {
     if ((self = [super init])) {
         _socket = socket;
         _rate = rate;
+        HAEQInitialize(&_eq, rate);
+        if ([source isKindOfClass:SystemAudioSource.class]) {
+            _liveCapture = (SystemAudioSource *)source;
+            _initialCaptureDrops = _liveCapture.droppedFrames;
+        }
         _source = source;
         _encoder = encoder;
         _label = [label copy];
@@ -238,6 +247,45 @@ static void *MediaThreadMain(void *context) {
 
 - (double)recentKbps {
     return _recentKbps;
+}
+
+- (HAEQBand)equalizerBand {
+    pthread_mutex_lock(&_lock);
+    HAEQBand band = _eq.band;
+    pthread_mutex_unlock(&_lock);
+    return band;
+}
+- (void)setEqualizerBand:(HAEQBand)band {
+    pthread_mutex_lock(&_lock);
+    HAEQSetBand(&_eq, band);
+    pthread_mutex_unlock(&_lock);
+}
+- (BOOL)videoMode {
+    pthread_mutex_lock(&_lock);
+    BOOL value = _videoMode;
+    pthread_mutex_unlock(&_lock);
+    return value;
+}
+- (void)setVideoMode:(BOOL)enabled {
+    pthread_mutex_lock(&_lock);
+    _videoMode = enabled;
+    _liveCapture.videoMode = enabled;
+    pthread_mutex_unlock(&_lock);
+}
+- (HAMediaHealth)health {
+    pthread_mutex_lock(&_lock);
+    double packetFrames = _framesPerPacket > 0 ? _framesPerPacket : _encoder.framesPerCall;
+    double queued = _liveCapture.queuedFrames + _framesSincePacket + packetFrames * _pending.count;
+    HAMediaHealth snapshot = {
+        .available = _packets > 0 || _blockedWrites > 0 || _failedWrites > 0,
+        .packetsSent = _packets,
+        .blockedWrites = _blockedWrites,
+        .writeFailures = _failedWrites,
+        .droppedFrames = _droppedFrames + (_liveCapture.droppedFrames - _initialCaptureDrops),
+        .queuedMs = _rate > 0 ? 1000 * queued / _rate : 0
+    };
+    pthread_mutex_unlock(&_lock);
+    return snapshot;
 }
 
 - (id<A2DPEncoder>)encoder {
@@ -678,6 +726,7 @@ static void *MediaThreadMain(void *context) {
     _framesSincePacket += perCall;
     uint64_t begin = mach_absolute_time();
     NSString *error = nil;
+    HAEQProcess(&_eq, pcm, perCall);
     NSArray<NSData *> *packets = [_encoder encode:pcm error:&error];
     double seconds = BBTicksToSeconds(mach_absolute_time() - begin);
     if (!packets) {

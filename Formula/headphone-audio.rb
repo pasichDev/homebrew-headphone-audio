@@ -5,6 +5,7 @@ class HeadphoneAudio < Formula
       tag: "v0.2.1", revision: "3c400ad628d99cceac07efd8bb491b5628b1e6ac"
   # libfreeaptx is included only when building with extended codecs.
   license all_of: ["MIT", "Apache-2.0", "LGPL-2.1-or-later"]
+  head "https://github.com/pasichDev/homebrew-headphone-audio.git", branch: "main"
 
   option "with-extended-codecs", "Build LDAC, aptX HD and aptX from upstream sources"
 

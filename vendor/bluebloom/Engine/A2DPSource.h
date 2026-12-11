@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <IOBluetooth/IOBluetooth.h>
 #import "A2DPCodec.h"
+#import "AudioProcessing.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -90,6 +91,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, readonly) CodecFallbackReason fallbackReason;
 // Over-the-air bitrate over the last 1 second (kbps); 0 when not streaming
 @property (nonatomic, readonly) double recentKbps;
+// Media controls apply to the current streamer and survive reconfiguration.
+@property (nonatomic) HAEQBand equalizerBand;
+@property (nonatomic) BOOL videoMode;
+@property (nonatomic, readonly) HAMediaHealth health;
+@property (nonatomic, readonly) BOOL hasMediaHealth;
 // Captured audio thrown away because the link could not carry it in time, in seconds, counted since the capture started (it
 // starts again with a new session); what is heard as dropouts. 0 without live capture
 @property (nonatomic, readonly) double droppedSeconds;

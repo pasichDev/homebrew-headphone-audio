@@ -9,8 +9,13 @@
 #import "CodecCheck.h"
 #import "PlaybackPanel.h"
 #import "Diagnostics.h"
+#import "AppMenu.h"
+#import "PlaybackSettings.h"
+
 #import "VirtualDeviceKeepAlive.h"
 #import "AvrcpController.h"
+
+#define ExtraText(key) NSLocalizedStringFromTable(key, @"AppMenu", nil)
 
 @interface App : NSObject <NSApplicationDelegate>
 @property BOOL trial;
@@ -22,6 +27,16 @@
     NSPopover *_popover;
     PlaybackPanel *_panel;
     Diagnostics *_diagnostics;
+    AppMenu *_appMenu;
+    PlaybackSettings *_profile;
+    NSString *_profileAddress;
+    IOBluetoothDevice *_sessionDevice;
+    Liberty5Request *_noiseRequest;
+    NSInteger _battery;
+    NSString *_retryUID, *_pendingCodecUID, *_requestedUID;
+    NSDate *_retryAfter;
+    NSUInteger _retryCount;
+    NSTimeInterval _stableSince;
     HABitrateTrace _trace;
     LinkStatus _linkStatus;
     BOOL _sleeping, _resumeWake;
@@ -45,12 +60,20 @@
     _item.button.toolTip = @"Headphone Audio";
     _panel = [[PlaybackPanel alloc] initWithTarget:self action:@selector(toggle:)];
     _diagnostics = [Diagnostics new];
+    _appMenu = [AppMenu new];
+    _battery = -1;
     __weak App *weakSelf = self;
     if (!self.trial) {
         Diagnostics *diagnostics = _diagnostics;
         BBLogSetSink(^(NSString *line) { [diagnostics writeLine:line]; });
     }
-    _panel.optionItems = ^{ return [weakSelf diagnosticItems]; };
+    _panel.optionItems = ^{ return [weakSelf applicationItems]; };
+    _panel.detailsChanged = ^{ [weakSelf refreshPanel:YES]; };
+    _panel.codecItems = ^{ return [weakSelf codecChoices:NO]; };
+    _panel.ldacQualityItems = ^{ return [weakSelf codecChoices:YES]; };
+    _panel.dspChanged = ^(BOOL video, double hz, double gain, double q) {
+        [weakSelf changeVideo:video band:(HAEQBand){hz, gain, q}];
+    };
     _popover = [NSPopover new];
     _popover.behavior = NSPopoverBehaviorTransient;
     _popover.contentViewController = _panel;
@@ -69,6 +92,86 @@
     else [self tick:nil];
 }
 
+- (PlaybackSettings *)profileForDevice:(IOBluetoothDevice *)device {
+    NSString *address = device.addressString;
+    if (!address.length) return nil;
+    if (![_profileAddress isEqual:address]) {
+        _profile = [[PlaybackSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults deviceAddress:address];
+        _profileAddress = [address copy];
+    }
+    return _profile;
+}
+- (PlaybackSettings *)displayedProfile {
+    return [self profileForDevice:_sessionDevice ?: PairedOutput(DefaultOutput())];
+}
+- (NSArray<NSMenuItem *> *)codecChoices:(BOOL)quality {
+    PlaybackSettings *profile = [self displayedProfile];
+    if (!profile) return @[];
+    __weak App *weakSelf = self;
+    void (^changed)(void) = ^{ [weakSelf applyCodecSelection:profile]; };
+    if (quality) return [profile ldacQualityItemsForRate:_source.configuration.sampleRate didChange:changed];
+    return [profile codecItemsDidChange:changed];
+}
+- (void)applyCodecSelection:(PlaybackSettings *)profile {
+    if ([self displayedProfile] != profile) return;
+    if (_source && !_stopping) {
+        if (_source.remoteCodecs.count && ![profile shouldStream:_source.remoteCodecs]) {
+            _nativeFallback = YES;
+            [self stop:NSLocalizedString(@"Returning audio to macOS…", nil)];
+        } else [_source updateOptions:profile.options];
+    } else if (_nativeFallback && profile.options.preferredCodec && !_sleeping && !_callUID) {
+        NSString *uid = _uid ?: _returnUID ?: OutputUID(DefaultOutput());
+        if (SameHeadsetUID(_requestedUID, uid) || [self automaticForOutput:uid]) {
+            _offerUID = nil;
+            if (_stopping || _returnUID) _pendingCodecUID = uid;
+            else [self start];
+        }
+    }
+    [self refresh];
+}
+- (void)changeVideo:(BOOL)video band:(HAEQBand)band {
+    PlaybackSettings *profile = [self displayedProfile];
+    if (!profile || _stopping || _returnUID) return;
+    profile.videoMode = video;
+    profile.equalizerBand = band;
+    _source.videoMode = profile.videoMode;
+    _source.equalizerBand = profile.equalizerBand;
+    [self refresh];
+}
+- (NSArray<NSMenuItem *> *)applicationItems {
+    NSMutableArray *items = [NSMutableArray arrayWithArray:_appMenu.items];
+    IOBluetoothDevice *device = _sessionDevice ?: PairedOutput(DefaultOutput());
+    if (!_settingRequest && !_settingUID && !_noiseRequest && !_stopping && !_returnUID && Liberty5HasControlService(device)) {
+        NSMenuItem *noise = [[NSMenuItem alloc] initWithTitle:ExtraText(@"Noise control") action:nil keyEquivalent:@""];
+        noise.submenu = [NSMenu new];
+        NSArray *titles = @[ExtraText(@"Noise cancellation"), ExtraText(@"Transparency"), ExtraText(@"Normal")];
+        for (NSUInteger i = 0; i < titles.count; i++) {
+            NSMenuItem *mode = [noise.submenu addItemWithTitle:titles[i] action:@selector(changeNoise:) keyEquivalent:@""];
+            mode.target = self;
+            mode.representedObject = device.addressString;
+            mode.tag = i;
+        }
+        [items addObject:noise];
+    }
+    [items addObject:NSMenuItem.separatorItem];
+    [items addObjectsFromArray:[self diagnosticItems]];
+    return items;
+}
+- (void)changeNoise:(NSMenuItem *)sender {
+    IOBluetoothDevice *device = _sessionDevice ?: PairedOutput(DefaultOutput());
+    if (_noiseRequest || _settingRequest || _stopping || _returnUID ||
+        ![sender.representedObject isEqual:device.addressString] || !Liberty5HasControlService(device)) return;
+    _noiseRequest = [[Liberty5Request alloc] initWithDevice:device];
+    [_noiseRequest setAmbientMode:sender.tag completion:^(NSString *error) {
+        self->_noiseRequest = nil;
+        if (error) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = ExtraText(@"Noise control");
+            alert.informativeText = error;
+            [alert runModal];
+        }
+    }];
+}
 - (NSArray<NSMenuItem *> *)diagnosticItems {
     NSMenuItem *record = [[NSMenuItem alloc] initWithTitle:_diagnostics.enabled ? NSLocalizedString(@"Stop diagnostics", nil) : NSLocalizedString(@"Record diagnostics", nil)
                                                    action:@selector(toggleDiagnostics:) keyEquivalent:@""];
@@ -130,12 +233,21 @@
     BOOL paused = _source && !_stopping && _linkStatus == LinkStatusIdle;
     [_panel showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
                   kbps:_source.recentKbps trace:&_trace time:NSProcessInfo.processInfo.systemUptime];
+    if (_panel.detailsExpanded) {
+        PlaybackSettings *profile = [self displayedProfile];
+        NSMutableArray *health = [NSMutableArray arrayWithArray:[profile healthLinesForSource:_source] ?: @[]];
+        if (_source && _battery >= 0) [health addObject:[NSString stringWithFormat:ExtraText(@"Battery · %ld%%"), (long)_battery]];
+        [_panel showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health];
+        HAEQBand band = profile ? profile.equalizerBand : HAEQDefaultBand();
+        [_panel showDSPWithVideo:profile.videoMode frequency:band.frequencyHz gain:band.gainDB q:band.q
+                        editable:profile && !_stopping && !_returnUID && !_settingRequest];
+    }
     _popover.contentSize = _panel.preferredContentSize;
 }
 - (void)refresh {
     [self refreshPanel:NO];
     if (!_item) return;
-    BOOL busy = _source || _returnUID || _settingUID || _settingRequest || _pairingDeadline || _callUID;
+    BOOL busy = _retryAfter || _source || _returnUID || _settingUID || _settingRequest || _pairingDeadline || _callUID;
     NSTimeInterval interval = busy ? 0.5 : (_routeListener ? 0 : 5);
     if (_timer.timeInterval == interval) return;
     [_timer invalidate];
@@ -163,6 +275,7 @@
 }
 - (void)willSleep:(NSNotification *)note {
     _sleeping = YES;
+    [self resetRetry];
     _pairingDeadline = nil;
     _resumeWake = !self.trial && !_stopping && _source && [self automaticForOutput:_uid];
     if (_source) [self stop:NSLocalizedString(@"Mac is going to sleep", nil)];
@@ -174,6 +287,18 @@
     [self tick:nil];
 }
 
+- (void)resetRetry {
+    _retryAfter = nil;
+    _retryUID = nil;
+    _retryCount = 0;
+}
+- (void)retryAfterLoss {
+    if (!SameHeadsetUID(_uid, _retryUID)) [self resetRetry];
+    if (_retryCount >= 3) return;
+    _retryUID = _uid;
+    _retryAfter = [NSDate dateWithTimeIntervalSinceNow:2u << _retryCount];
+    _retryCount++;
+}
 - (void)tick:(NSTimer *)timer {
     if (_sleeping && !_returnUID) return;
     if (_settingUID) {
@@ -201,7 +326,15 @@
             if (!self.trial) _lastRoute = (_routeChanged || _resumeWake) ? nil : _returnUID;
             _resumeWake = NO;
             _returnUID = nil;
+            if (_pendingCodecUID) {
+                NSString *pending = _pendingCodecUID;
+                _pendingCodecUID = nil;
+                if (!_sleeping && !_quitting && !_routeChanged && !_callUID && SameHeadsetUID(pending, OutputUID(DefaultOutput())))
+                    [self start];
+            }
             if (_quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
+            if (!_lastRoute && !self.trial && !_source && !_sleeping)
+                dispatch_async(dispatch_get_main_queue(), ^{ [self tick:nil]; });
             if (self.trial) {
                 BOOL originalRoutes = restored && !_routeChanged;
                 printf("routes_restored=%s\n", originalRoutes ? "yes" : "no");
@@ -222,11 +355,16 @@
             [self stop:NSLocalizedString(@"Microphone in use. Switching to macOS audio.", nil)];
         }
         if (!_stopping) {
+            if (_stableSince && NSProcessInfo.processInfo.systemUptime - _stableSince >= 20) {
+                [self resetRetry];
+                _stableSince = 0;
+            }
             [_volume poll];
             if (_linkStatus == LinkStatusStreaming && _source.recentKbps > 0)
                 HAAppendBitrate(&_trace, NSProcessInfo.processInfo.systemUptime, _source.recentKbps);
         }
         if (!_stopping && _deadline && _deadline.timeIntervalSinceNow <= 0) {
+            if (!self.trial && [self automaticForOutput:_uid]) [self retryAfterLoss];
             [self stop:NSLocalizedString(@"Connection timed out", nil)];
         } else if (!_stopping && _trialEnd && _trialEnd.timeIntervalSinceNow <= 0) {
             [self stop:NSLocalizedString(@"Check complete", nil)];
@@ -234,7 +372,13 @@
     } else if (!self.trial && !_settingRequest) {
         AudioObjectID output = DefaultOutput();
         NSString *uid = OutputUID(output);
-        if (_callUID && SameHeadsetUID(_callUID, uid)) {
+        if (_retryUID && !SameHeadsetUID(_retryUID, uid)) [self resetRetry];
+        if (_retryAfter && !_callUID && SameHeadsetUID(_retryUID, uid)) {
+            if (_retryAfter.timeIntervalSinceNow <= 0) {
+                _retryAfter = nil;
+                if ([self automaticForOutput:uid]) [self start];
+            }
+        } else if (_callUID && SameHeadsetUID(_callUID, uid)) {
             _lastRoute = uid;
             MicrophoneActivity mic = OtherMicrophoneActivity();
             NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
@@ -271,7 +415,9 @@
 
 - (void)toggle:(id)sender {
     if (_sleeping || _settingRequest || _settingUID || _stopping || _returnUID) return;
+    [self resetRetry];
     if (_source) {
+        _requestedUID = nil;
         [self rememberOutput:_uid enabled:NO];
         [self stop:NSLocalizedString(@"macOS audio", nil)];
         return;
@@ -284,6 +430,7 @@
     }
     NSString *uid = OutputUID(output);
     if (SameHeadsetUID(_callUID, uid) || (_pairingDeadline && [_lastRoute isEqual:uid])) {
+        _requestedUID = nil;
         [self rememberOutput:uid enabled:NO];
         _callUID = nil;
         _pairingDeadline = nil;
@@ -291,6 +438,7 @@
         [self refresh];
         return;
     }
+    _requestedUID = uid;
     if ([_offerUID isEqual:uid]) [self enableHeadset];
     else { _settingAttempted = NO; [self start]; }
 }
@@ -368,6 +516,10 @@
     }
     _savedRoutes = [routes copy];
     _deviceName = headphones.name;
+    _sessionDevice = headphones;
+    _battery = -1;
+    _stableSince = 0;
+    PlaybackSettings *profile = [self profileForDevice:headphones];
     _message = NSLocalizedString(@"Preparing system audio. Allow access if macOS asks.", nil);
     _deadline = nil;
     _linkStatus = LinkStatusConnecting;
@@ -376,9 +528,12 @@
     _routeChanged = NO;
     _source = [[A2DPSource alloc] initWithDevice:headphones mode:SourceModePlay rate:0 file:nil seconds:0 systemAudio:YES];
     _source.returnToSystemOnStop = YES;
-    CodecOptions *options = [CodecOptions new];
+    CodecOptions *options = profile.options ?: [CodecOptions new];
     options.sbcXQ = YES;
     _source.options = options;
+    _source.equalizerBand = profile ? profile.equalizerBand : HAEQDefaultBand();
+    _source.videoMode = profile.videoMode;
+    _source.codecLimitHandler = ^(CodecID codec, double maximum) { [profile rememberCodec:codec maximumKbps:maximum]; };
     _volume = [[OutputVolume alloc] initWithSource:_source];
     _activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                                            reason:@"Bluetooth audio playback"];
@@ -387,9 +542,13 @@
         App *app = weakSelf;
         if (!app) return NO;
         if (app.trial) printf("advertised=%s\n", [[codecs valueForKey:@"name"] componentsJoinedByString:@", "].UTF8String);
-        for (RemoteCodec *codec in codecs) {
-            A2DPCodec *available = codec.codec ? [A2DPCodec codecWithID:codec.codec] : nil;
-            if (available && codec.sampleRates.count && (!HA_EXTENDED_CODECS || available.premium)) return YES;
+        [profile rememberCapabilities:codecs];
+        if (profile && [profile shouldStream:codecs]) return YES;
+        if (!profile) {
+            for (RemoteCodec *codec in codecs) {
+                A2DPCodec *available = codec.codec ? [A2DPCodec codecWithID:codec.codec] : nil;
+                if (codec.sampleRates.count && available && (!HA_EXTENDED_CODECS || available.premium)) return YES;
+            }
         }
         app->_nativeFallback = YES;
         app->_offerUID = offersLibertyControl && !app->_settingAttempted ? app->_uid : nil;
@@ -402,7 +561,10 @@
     _source.remoteOperationHandler = ^(uint8_t operation) { [VirtualDeviceKeepAlive forwardPlaybackButton:operation]; };
     _source.statusHandler = ^(LinkStatus status, double rate, int battery) {
         App *app = weakSelf;
-        if (app) [app updateStatus:status rate:rate];
+        if (app) {
+            app->_battery = battery >= 0 && battery <= 100 ? battery : -1;
+            [app updateStatus:status rate:rate];
+        }
     };
     _source.terminationHandler = ^(int code) {
         [weakSelf ended:code];
@@ -412,6 +574,9 @@
 }
 
 - (void)updateStatus:(LinkStatus)status rate:(double)rate {
+    if (status != LinkStatusStreaming) _stableSince = 0;
+    if (status == LinkStatusStreaming && !_stableSince && _retryCount)
+        _stableSince = NSProcessInfo.processInfo.systemUptime;
     _linkStatus = status;
     if (status == LinkStatusConnecting && !_stopping && !_deadline) {
         _deadline = [NSDate dateWithTimeIntervalSinceNow:40];
@@ -457,7 +622,10 @@
     }
     else if (!_stopping) _message = code == 0 ? NSLocalizedString(@"Session ended · macOS audio", nil) :
         [NSString stringWithFormat:NSLocalizedString(@"Connection ended (code %d). Diagnostics are in the options menu.", nil), code];
+    if (!self.trial && !_stopping && !_nativeFallback && !_callUID && !_quitting && !_sleeping &&
+        (code != 0 || _source.headphonesLeft) && [self automaticForOutput:_uid]) [self retryAfterLoss];
     _stopping = NO;
+    _sessionDevice = nil;
     _source = nil;
     _volume = nil;
     _deviceName = nil;
