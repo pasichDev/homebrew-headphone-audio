@@ -33,7 +33,7 @@ static BOOL CheckFormat(A2DPCodec *codec, NSData *element, double rate, uint16_t
     }
     return packets > 0;
 }
-int CheckCodecs(void) {
+int CheckCodecs(bool includeSystemAAC) {
     NSMutableArray *expected = [@[CodecIDAAC, CodecIDSBC] mutableCopy];
 #if HA_EXTENDED_CODECS
     [expected addObjectsFromArray:@[CodecIDLDAC, CodecIDAptX, CodecIDAptXHD]];
@@ -42,6 +42,7 @@ int CheckCodecs(void) {
     for (CodecID codecID in expected) {
         A2DPCodec *codec = [A2DPCodec codecWithID:codecID];
         if (!codec) return 1;
+        if (!includeSystemAAC && [codecID isEqual:CodecIDAAC]) continue;
         NSMutableArray *elements = [NSMutableArray arrayWithObject:codec.fullCapabilityElement];
         if ([codecID isEqual:CodecIDLDAC]) {
             NSMutableData *dual = [codec.fullCapabilityElement mutableCopy];

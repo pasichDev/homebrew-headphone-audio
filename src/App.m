@@ -349,7 +349,12 @@
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         setlinebuf(stdout);
-        if (argc == 2 && !strcmp(argv[1], "--check-codecs")) return CheckCodecs();
+        if (argc >= 2 && !strcmp(argv[1], "--check-codecs")) {
+            if (argc == 2) return CheckCodecs(true);
+            if (argc == 3 && !strcmp(argv[2], "--bundled")) return CheckCodecs(false);
+            fputs("Usage: HeadphoneAudio --check-codecs [--bundled]\n", stderr);
+            return 2;
+        }
         if (argc == 2 && !strcmp(argv[1], "--status")) {
             AudioObjectID output = DefaultOutput();
             printf("output=%s\nbluetooth_classic=%s\ncoreaudio_rate=%.0f\n",

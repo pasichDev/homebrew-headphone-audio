@@ -42,7 +42,7 @@ build/HeadphoneAudio.app/Contents/MacOS/HeadphoneAudio --check-codecs
 open build/HeadphoneAudio.app
 ```
 
-For the extended build, the Homebrew formula fetches the optional encoder sources at a pinned revision. The same in-memory test is available after installation as `headphone-audio --check-codecs`. It runs without switching the audio route.
+For the extended build, the Homebrew formula fetches the optional encoder sources at a pinned revision. The same in-memory test is available after installation as `headphone-audio --check-codecs`. It runs without switching the audio route. Use `--check-codecs --bundled` in a sandbox without access to the macOS AAC encoder.
 
 The app uses a Core Audio process tap and the Blue Bloom Bluetooth engine. The engine uses private macOS Bluetooth interfaces, so compatibility needs retesting after OS updates. Physical testing so far covers short LDAC sessions on Liberty 5 with an Apple silicon Mac. See the [testing and release checklist](docs/CHECKLIST.md) for results and outstanding work.
 

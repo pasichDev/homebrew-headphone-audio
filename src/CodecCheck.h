@@ -1,1 +1,3 @@
-int CheckCodecs(void);
+#include <stdbool.h>
+
+int CheckCodecs(bool includeSystemAAC);

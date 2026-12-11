@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS version")
-project(HeadphoneAudio VERSION 0.2 LANGUAGES C OBJC)
+project(HeadphoneAudio VERSION 0.2.1 LANGUAGES C OBJC)
 
 set(BB vendor/bluebloom)
 set(DEPS ${BB}/third_party)

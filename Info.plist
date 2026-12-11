@@ -5,8 +5,8 @@
 <key>CFBundleIdentifier</key><string>app.headphoneaudio.mac</string>
 <key>CFBundleName</key><string>Headphone Audio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>0.2</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Доступ потрібен для передачі музики на обрані Bluetooth-навушники.</string>
