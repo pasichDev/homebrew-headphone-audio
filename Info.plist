@@ -5,7 +5,7 @@
 <key>CFBundleExecutable</key><string>HeadphoneAudio</string>
 <key>CFBundleIconFile</key><string>HeadphoneAudio.icns</string>
 <key>CFBundleIdentifier</key><string>app.headphoneaudio.mac</string>
-<key>CFBundleName</key><string>Headphone Audio</string>
+<key>CFBundleName</key><string>Resono</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>5</string>
 <key>CFBundleShortVersionString</key><string>0.4.0</string>

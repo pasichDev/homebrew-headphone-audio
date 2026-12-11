@@ -15,6 +15,7 @@
 "Transparency" = "Прозорість";
 "Normal" = "Звичайний режим";
 "Battery · %ld%%" = "Заряд · %ld%%";
-"macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio." = "Звук відтворює macOS. Виберіть доступний кодек, щоб користуватися еквалайзером і режимами відтворення в Headphone Audio.";
-"Settings are saved for this pair and take effect during Headphone Audio playback." = "Налаштування зберігаються для цієї пари й діють під час відтворення через Headphone Audio.";
+"macOS is playing. Select an available codec to use EQ and playback modes in Resono." = "Звук відтворює macOS. Виберіть доступний кодек, щоб користуватися еквалайзером і режимами відтворення в Resono.";
+"Settings are saved for this pair and take effect during Resono playback." = "Налаштування зберігаються для цієї пари й діють під час відтворення через Resono.";
 "Keep music while a microphone is in use" = "Не зупиняти музику, коли працює мікрофон";
+"Open Resono window" = "Відкрити вікно Resono";

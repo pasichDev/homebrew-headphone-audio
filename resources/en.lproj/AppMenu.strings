@@ -15,6 +15,7 @@
 "Transparency" = "Transparency";
 "Normal" = "Normal";
 "Battery · %ld%%" = "Battery · %ld%%";
-"macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio." = "macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio.";
-"Settings are saved for this pair and take effect during Headphone Audio playback." = "Settings are saved for this pair and take effect during Headphone Audio playback.";
+"macOS is playing. Select an available codec to use EQ and playback modes in Resono." = "macOS is playing. Select an available codec to use EQ and playback modes in Resono.";
+"Settings are saved for this pair and take effect during Resono playback." = "Settings are saved for this pair and take effect during Resono playback.";
 "Keep music while a microphone is in use" = "Keep music while a microphone is in use";
+"Open Resono window" = "Open Resono window";

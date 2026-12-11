@@ -159,7 +159,7 @@ static NSString *Percentage(NSInteger percent) {
     [_stack.widthAnchor constraintEqualToConstant:312].active = YES;
 
     NSTextField *app = Label(12, NSFontWeightSemibold, NSColor.secondaryLabelColor);
-    app.stringValue = @"Headphone Audio";
+    app.stringValue = @"Resono";
     NSView *spacer = [NSView new];
     [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
     NSButton *options = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"ellipsis.circle" accessibilityDescription:nil]
@@ -350,7 +350,7 @@ static NSString *Percentage(NSInteger percent) {
         for (NSMenuItem *item in self.optionItems()) [menu addItem:item];
         [menu addItem:NSMenuItem.separatorItem];
     }
-    NSMenuItem *quit = [menu addItemWithTitle:NSLocalizedString(@"Quit Headphone Audio", nil) action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenuItem *quit = [menu addItemWithTitle:NSLocalizedString(@"Quit Resono", nil) action:@selector(terminate:) keyEquivalent:@"q"];
     quit.target = NSApp;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:button];
 }

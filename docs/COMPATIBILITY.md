@@ -1,6 +1,6 @@
 # Headphone and codec compatibility
 
-Headphone Audio discovers the Classic Bluetooth audio endpoints advertised by the connected headphones. The same discovery works across brands. A streaming session needs a codec and channel configuration that both the build and the headphones support. The engine uses private macOS Bluetooth interfaces, so a successful test applies to the recorded headset firmware and macOS version. [Bluetooth SIG A2DP specification](https://www.bluetooth.com/specifications/specs/advanced-audio-distribution-profile-1-4-1/)
+Resono discovers the Classic Bluetooth audio endpoints advertised by the connected headphones. The same discovery works across brands. A streaming session needs a codec and channel configuration that both the build and the headphones support. The engine uses private macOS Bluetooth interfaces, so a successful test applies to the recorded headset firmware and macOS version. [Bluetooth SIG A2DP specification](https://www.bluetooth.com/specifications/specs/advanced-audio-distribution-profile-1-4-1/)
 
 | Connection or feature | What to expect |
 | --- | --- |

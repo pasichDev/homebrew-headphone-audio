@@ -1,10 +1,12 @@
 # Resono
 
-Resono is the project behind Headphone Audio, a macOS menu bar app for LDAC, aptX HD and aptX playback. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The interface is available in English and Ukrainian. [Ukrainian guide](README.uk.md)
+Resono is a macOS menu bar app for LDAC, aptX HD and aptX playback. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The interface is available in English and Ukrainian. [Ukrainian guide](README.uk.md)
 
 <img src="docs/social-preview.png" width="640" alt="Sound and Connection tabs of the menu bar panel with a simulated LDAC session." />
 
-The image shows the current menu bar controls with illustrative data. [Future interface concept](docs/interface-concept.png)
+The image shows the menu bar controls with illustrative data. **Open Resono window** in the **…** menu shows the same session in a full window with a sidebar: listening session, device profile, compatibility and audio settings. The app has a Dock icon while that window is open.
+
+<img src="docs/window.png" width="640" alt="The Resono window with the listening session page: bitrate graph, codec choices and connection health, with illustrative data." />
 
 ## Install with Homebrew
 
@@ -51,7 +53,7 @@ To undo the Liberty 5 setting, connect the earbuds to an Android phone, open the
 
 ### Calls
 
-When another app opens a physical microphone, Headphone Audio hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch. If a program listens all the time, such as dictation or a voice assistant, turn on **Keep music while a microphone is in use** in the **…** menu. Calls then use another microphone until you turn it off.
+When another app opens a physical microphone, Resono hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch. If a program listens all the time, such as dictation or a voice assistant, turn on **Keep music while a microphone is in use** in the **…** menu. Calls then use another microphone until you turn it off.
 
 For virtual-only microphones, or to put macOS in control before joining a meeting, choose **Return audio to macOS**. Choose **Enable automatic quality** after the meeting to re-enable automatic music mode.
 
@@ -80,6 +82,6 @@ The app uses a Core Audio process tap and the Blue Bloom Bluetooth engine. The e
 
 ## Licensing
 
-The original Headphone Audio code is available under the [MIT license](LICENSE). Blue Bloom has its own [MIT license](vendor/bluebloom/LICENSE). The bundled AOSP SBC code includes an [Apache 2.0 notice](vendor/bluebloom/third_party/sbc/NOTICE). The optional build uses libldac under Apache 2.0 and libfreeaptx under LGPL 2.1 or later. Codec technology and trademarks can carry additional terms when distributing products. See the [source provenance](vendor/bluebloom/ORIGIN.md), [upstream codec notices](https://github.com/jonathanlu98/bluebloom/blob/7c4b2fa03b2e785d13d5e650a30f8751dab54c1a/third_party/README.md) and [Sony LDAC information](https://www.sony.co.jp/en/Products/LDAC/).
+The original Resono code is available under the [MIT license](LICENSE). Blue Bloom has its own [MIT license](vendor/bluebloom/LICENSE). The bundled AOSP SBC code includes an [Apache 2.0 notice](vendor/bluebloom/third_party/sbc/NOTICE). The optional build uses libldac under Apache 2.0 and libfreeaptx under LGPL 2.1 or later. Codec technology and trademarks can carry additional terms when distributing products. See the [source provenance](vendor/bluebloom/ORIGIN.md), [upstream codec notices](https://github.com/jonathanlu98/bluebloom/blob/7c4b2fa03b2e785d13d5e650a30f8751dab54c1a/third_party/README.md) and [Sony LDAC information](https://www.sony.co.jp/en/Products/LDAC/).
 
 Homebrew builds and ad-hoc signs the app on your Mac. This installation path requires no paid Apple developer membership. Developer ID signing and notarization for distributing a prebuilt app are separate. [Apple Developer ID](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)

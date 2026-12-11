@@ -10,6 +10,7 @@
 #import "Route.h"
 #import "CodecCheck.h"
 #import "ResonoPlaybackPanel.h"
+#import "ResonoSessionWindow.h"
 #import "ResonoDiagnostics.h"
 #import "ResonoAppMenu.h"
 #import "ResonoPlaybackSettings.h"
@@ -43,6 +44,7 @@ typedef NS_ENUM(NSInteger, ResonoPhase) {
     NSStatusItem *_item;
     NSPopover *_popover;
     ResonoPlaybackPanel *_panel;
+    ResonoSessionWindow *_window;
     ResonoDiagnostics *_diagnostics;
     ResonoAppMenu *_appMenu;
     ResonoPlaybackSettings *_profile;
@@ -92,8 +94,8 @@ typedef NS_ENUM(NSInteger, ResonoPhase) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    _item.button.image = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:@"Headphone Audio"];
-    _item.button.toolTip = @"Headphone Audio";
+    _item.button.image = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:@"Resono"];
+    _item.button.toolTip = @"Resono";
     _panel = [[ResonoPlaybackPanel alloc] initWithTarget:self action:@selector(toggle:)];
     _diagnostics = [ResonoDiagnostics new];
     _appMenu = [ResonoAppMenu new];
@@ -220,8 +222,30 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     _source.equalizerBand = profile.equalizerBand;
     [self refresh];
 }
+- (void)openWindow:(id)sender {
+    if (!_window) {
+        __weak ResonoAppDelegate *weakSelf = self;
+        _window = [[ResonoSessionWindow alloc] initWithTarget:self action:@selector(toggle:)];
+        _window.codecItems = ^{ return [weakSelf codecChoices:NO]; };
+        _window.ldacQualityItems = ^{ return [weakSelf codecChoices:YES]; };
+        _window.volumeChanged = ^(double level) { [weakSelf changePanelVolume:level]; };
+        _window.dspChanged = ^(BOOL video, double hz, double gain, double q) {
+            [weakSelf changeVideo:video band:(HAEQBand){hz, gain, q}];
+        };
+        _window.visibilityChanged = ^{ [weakSelf refresh]; };
+    }
+    if (_popover.shown) [_popover performClose:sender];
+    [_window present];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)visible {
+    [self openWindow:sender];
+    return NO;
+}
 - (NSArray<NSMenuItem *> *)applicationItems {
-    NSMutableArray *items = [NSMutableArray arrayWithArray:_appMenu.items];
+    NSMenuItem *window = [[NSMenuItem alloc] initWithTitle:ExtraText(@"Open Resono window") action:@selector(openWindow:) keyEquivalent:@""];
+    window.target = self;
+    NSMutableArray *items = [NSMutableArray arrayWithObjects:window, NSMenuItem.separatorItem, nil];
+    [items addObjectsFromArray:_appMenu.items];
     IOBluetoothDevice *device = _sessionDevice ?: PairedOutput(DefaultOutput());
     if (![self changingHeadsetSetting] && ![self returningAudio] && Liberty5HasControlService(device)) {
         NSMenuItem *noise = [[NSMenuItem alloc] initWithTitle:ExtraText(@"Noise control") action:nil keyEquivalent:@""];
@@ -283,7 +307,7 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     if (_diagnostics.enabled) { [_diagnostics stop]; return; }
     NSError *error = nil;
     if (![_diagnostics start:&error]) { [NSApp presentError:error]; return; }
-    BBLog(@"Headphone Audio %@, %@, extended codecs=%d, state=%@",
+    BBLog(@"Resono %@, %@, extended codecs=%d, state=%@",
           [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
           NSProcessInfo.processInfo.operatingSystemVersionString, HA_EXTENDED_CODECS, _message ?: @"system");
 }
@@ -324,7 +348,11 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
         state = NSLocalizedString(@"Saved on this Mac · Headphones not selected", nil);
     }
     _item.button.toolTip = [NSString stringWithFormat:@"%@ · %@", name, state];
-    if (!opening && !_popover.shown) return;
+    BOOL panelShown = opening || _popover.shown, windowShown = _window.visible;
+    if (!panelShown && !windowShown) return;
+    NSMutableArray<id<ResonoPlaybackPresenting>> *views = [NSMutableArray array];
+    if (panelShown && _panel) [views addObject:_panel];
+    if (windowShown) [views addObject:_window];
     NSString *action = _source ? NSLocalizedString(@"Return audio to macOS", nil) : NSLocalizedString(@"Enable automatic quality", nil);
     if (!_source && [_offerUID isEqual:OutputUID(output)]) action = NSLocalizedString(@"Enable LDAC on Liberty 5", nil);
     if (_callUID || _pairingDeadline) action = NSLocalizedString(@"Cancel waiting", nil);
@@ -333,8 +361,9 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     BOOL enabled = ![self changingHeadsetSetting] && ![self returningAudio];
     BOOL active = _source && !_stopping && _linkStatus == LinkStatusStreaming;
     BOOL paused = _source && !_stopping && _linkStatus == LinkStatusIdle;
-    [_panel showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
-                  kbps:_source.recentKbps trace:&_trace time:NSProcessInfo.processInfo.systemUptime];
+    for (id<ResonoPlaybackPresenting> view in views)
+        [view showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
+                    kbps:_source.recentKbps trace:&_trace time:NSProcessInfo.processInfo.systemUptime];
     ResonoBatterySnapshot *parts = nil;
     if (_batteryMonitor && ![self changingHeadsetSetting] && ![self returningAudio] &&
         !_sleeping && !_quitting && !_callUID && (!_source || active || paused)) {
@@ -348,35 +377,40 @@ static NSString *const KeepMusicPreference = @"KeepMusicDuringMicrophoneUse";
     NSNumber *savedLevel = saved.preferredVolume;
     if (!savedLevel && saved && saved.playbackGain < 1) savedLevel = @(saved.playbackGain);
     // Keep a drag attached to the pair and session on which it started.
-    if (!_panel.trackingVolume) {
+    if (!_panel.trackingVolume && !_window.trackingVolume) {
         _panelVolume = streamVolume ? _volume : nil;
         _nativeVolumeDevice = nativeVolume ? output : kAudioObjectUnknown;
     }
-    [_panel showBattery:parts overall:(_source && !_stopping ? _battery : -1)
-                 volume:(savedLevel ? savedLevel.doubleValue : level) canChangeVolume:streamVolume || nativeVolume];
-    if (_panel.detailsExpanded) {
+    for (id<ResonoPlaybackPresenting> view in views)
+        [view showBattery:parts overall:(_source && !_stopping ? _battery : -1)
+                   volume:(savedLevel ? savedLevel.doubleValue : level) canChangeVolume:streamVolume || nativeVolume];
+    // The window always shows what the panel keeps behind its disclosure.
+    if (windowShown || _panel.detailsExpanded) {
         ResonoPlaybackSettings *profile = saved ?: [self displayedProfile];
         _detailsProfile = profile;
         NSArray *health = [profile healthLinesForSource:_source] ?: @[];
         NSString *hint = nil;
         if (saved) {
-            hint = NSLocalizedString(@"Changes apply the next time this pair plays through Headphone Audio.", nil);
+            hint = NSLocalizedString(@"Changes apply the next time this pair plays through Resono.", nil);
         } else if (profile && !_source) {
             hint = _nativeFallback && HA_EXTENDED_CODECS ?
-                ExtraText(@"macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio.") :
-                ExtraText(@"Settings are saved for this pair and take effect during Headphone Audio playback.");
+                ExtraText(@"macOS is playing. Select an available codec to use EQ and playback modes in Resono.") :
+                ExtraText(@"Settings are saved for this pair and take effect during Resono playback.");
         }
-        [_panel showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health hint:hint];
         HAEQBand band = profile ? profile.equalizerBand : HAEQDefaultBand();
-        [_panel showDSPWithVideo:profile.videoMode frequency:band.frequencyHz gain:band.gainDB q:band.q
-                        editable:profile && !_stopping && !_routes.returnUID && !_settingRequest];
+        for (id<ResonoPlaybackPresenting> view in views) {
+            if (view != (id)_window && !_panel.detailsExpanded) continue;
+            [view showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health hint:hint];
+            [view showDSPWithVideo:profile.videoMode frequency:band.frequencyHz gain:band.gainDB q:band.q
+                          editable:profile && !_stopping && !_routes.returnUID && !_settingRequest];
+        }
     }
-    _popover.contentSize = _panel.preferredContentSize;
+    if (panelShown) _popover.contentSize = _panel.preferredContentSize;
 }
 - (void)refresh {
     [self refreshPanel:NO];
     if (!_item) return;
-    NSTimeInterval interval = [self phase] != ResonoPhaseSystemAudio ? 0.5 : (_popover.shown ? 2 : (!_routeListener ? 5 : 0));
+    NSTimeInterval interval = [self phase] != ResonoPhaseSystemAudio ? 0.5 : (_popover.shown || _window.visible ? 2 : (!_routeListener ? 5 : 0));
     if (_timer.timeInterval == interval) return;
     [_timer invalidate];
     _timer = nil;

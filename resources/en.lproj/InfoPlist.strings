@@ -1,2 +1,2 @@
-"NSBluetoothAlwaysUsageDescription" = "Bluetooth access lets Headphone Audio send music to the headphones you select.";
-"NSAudioCaptureUsageDescription" = "Headphone Audio encodes system playback on this Mac and sends it to your headphones.";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth access lets Resono send music to the headphones you select.";
+"NSAudioCaptureUsageDescription" = "Resono encodes system playback on this Mac and sends it to your headphones.";
