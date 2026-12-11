@@ -328,6 +328,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
         _unsettableRates = [NSMutableSet set];
         _options = [CodecOptions new];
         _equalizerBand = HAEQDefaultBand();
+        _playbackGain = 1;
         _useGetAllCapabilities = YES;
         _batteryPercent = -1;
     }
@@ -853,8 +854,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 }
 
 - (BOOL)setRemoteVolume:(int)volume {
+    return [self setRemoteVolume:volume completion:nil];
+}
+- (BOOL)setRemoteVolume:(int)volume completion:(void (^)(int))completion {
     if (!_avrcp.absoluteVolumeSupported) return NO;
-    [_avrcp setAbsoluteVolume:volume];
+    [_avrcp setAbsoluteVolume:volume completion:completion];
     return YES;
 }
 
@@ -1935,6 +1939,7 @@ static const double kQuietPollInterval = 0.02;
         }
         _streamer = [[MediaStreamer alloc] initWithSocket:_media rate:_configuration.sampleRate source:source encoder:encoder label:_codec.displayName];
         _streamer.equalizerBand = _equalizerBand;
+        _streamer.playbackGain = _playbackGain;
         _streamer.videoMode = _videoMode;
         __weak typeof(self) weakSelf = self;
         _streamer.failureHandler = ^(NSString *reason) { [weakSelf encoderFailed:reason]; };
@@ -1973,6 +1978,11 @@ static const double kQuietPollInterval = 0.02;
 - (void)setEqualizerBand:(HAEQBand)band {
     _equalizerBand = HAEQNormalizeBand(band);
     _streamer.equalizerBand = _equalizerBand;
+}
+- (void)setPlaybackGain:(double)gain {
+    if (!isfinite(gain)) return;
+    _playbackGain = fmin(1, fmax(0, gain));
+    _streamer.playbackGain = _playbackGain;
 }
 
 - (void)setVideoMode:(BOOL)videoMode {

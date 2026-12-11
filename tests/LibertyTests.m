@@ -21,6 +21,27 @@
 }
 @end
 
+@interface PendingOpenProbe : Probe
+@end
+
+@implementation PendingOpenProbe
+- (void)beginControl { self.frames = [NSMutableArray array]; }
+@end
+
+@interface TestChannel : NSObject
+- (IOReturn)setDelegate:(id)delegate;
+- (id)delegate;
+@property BOOL isOpen;
+@end
+
+@implementation TestChannel {
+    __weak id _delegate;
+}
+- (IOReturn)setDelegate:(id)delegate { _delegate = delegate; return kIOReturnSuccess; }
+- (id)delegate { return _delegate; }
+- (IOReturn)closeChannel { self.isOpen = NO; return kIOReturnSuccess; }
+@end
+
 static NSMutableData *State(uint8_t ambient, uint8_t ldac) {
     NSMutableData *state = [NSMutableData dataWithLength:154];
     uint8_t *bytes = state.mutableBytes;
@@ -139,12 +160,117 @@ static void CheckLDAC(void) {
     }
 }
 
+static ResonoBatterySnapshot *ReadBattery(uint8_t left, uint8_t right, uint8_t chargingLeft,
+                                         uint8_t chargingRight, uint8_t caseLevel, uint8_t ldac) {
+    Probe *probe = [[Probe alloc] initWithDevice:nil];
+    __block NSUInteger calls = 0;
+    __block ResonoBatterySnapshot *result;
+    [probe readBattery:^(ResonoBatterySnapshot *snapshot, NSString *error) {
+        assert(snapshot && !error);
+        calls++;
+        result = snapshot;
+    }];
+    CheckWrite(probe.frames.firstObject, 1, 1, nil);
+    NSMutableData *state = State(0, ldac);
+    uint8_t *bytes = state.mutableBytes;
+    bytes[2] = left;
+    bytes[3] = right;
+    bytes[4] = chargingLeft;
+    bytes[5] = chargingRight;
+    bytes[37] = caseLevel;
+    bytes[126] = ldac ? 0x32 : 0x33;
+    Deliver(probe, 6, 0x81, nil);
+    assert(!calls);
+    Deliver(probe, 1, 1, state);
+    Deliver(probe, 1, 1, state);
+    [probe cancel];
+    [probe timedOut];
+    assert(calls == 1 && probe.frames.count == 1);
+    return result;
+}
+
+static void CheckBatteryLevels(void) {
+    // Battery and LDAC fields from OpenSCQ30 issue 226, firmware 03.90.
+    ResonoBatterySnapshot *sample = ReadBattery(8, 8, 0, 0, 2, 0);
+    assert([sample.leftPercent isEqual:@90] && [sample.rightPercent isEqual:@90]);
+    assert([sample.casePercent isEqual:@30] && !sample.leftCharging && !sample.rightCharging);
+    // A live A3957 reported 0x32 in the opaque settings byte with LDAC enabled.
+    sample = ReadBattery(8, 8, 0, 0, 4, 1);
+    assert([sample.leftPercent isEqual:@90] && [sample.rightPercent isEqual:@90]);
+    assert([sample.casePercent isEqual:@50] && !sample.leftCharging && !sample.rightCharging);
+    for (uint8_t level = 0; level < 10; level++) {
+        sample = ReadBattery(level, 9-level, 1, 0, level, 1);
+        assert(sample.leftPercent.intValue == (1 + level) * 10 && sample.leftCharging);
+        assert(sample.rightPercent.intValue == (10 - level) * 10 && !sample.rightCharging);
+        assert(sample.casePercent.intValue == sample.leftPercent.intValue);
+    }
+    sample = ReadBattery(0xff, 0, 1, 1, 10, 0);
+    assert(!sample.leftPercent && !sample.leftCharging && !sample.casePercent);
+    assert([sample.rightPercent isEqual:@10] && sample.rightCharging);
+    sample = ReadBattery(3, 0xfe, 2, 1, 0xff, 0);
+    assert([sample.leftPercent isEqual:@40] && !sample.leftCharging);
+    assert(!sample.rightPercent && !sample.rightCharging && !sample.casePercent);
+    sample = ReadBattery(10, 0xff, 1, 1, 9, 0);
+    assert(!sample.leftPercent && !sample.rightPercent && [sample.casePercent isEqual:@100]);
+}
+
+static void CheckBatteryFailures(void) {
+    for (NSUInteger test = 0; test < 6; test++) {
+        Probe *probe = [[Probe alloc] initWithDevice:nil];
+        probe.failWrite = (test == 4);
+        __block NSUInteger calls = 0;
+        [probe readBattery:^(ResonoBatterySnapshot *snapshot, NSString *error) {
+            assert(!snapshot && error.length);
+            calls++;
+        }];
+        switch (test) {
+            case 0: [probe cancel]; break;
+            case 1: [probe timedOut]; break;
+            case 2: [probe rfcommChannelClosed:nil]; break;
+            case 3: Deliver(probe, 1, 1, [NSMutableData dataWithLength:128]); break;
+            case 5: {
+                NSMutableData *wrongModel = State(0, 0);
+                ((uint8_t *)wrongModel.mutableBytes)[16] = 'X';
+                Deliver(probe, 1, 1, wrongModel);
+                break;
+            }
+        }
+        Deliver(probe, 1, 1, State(0, 0));
+        [probe cancel];
+        [probe timedOut];
+        assert(calls == 1 && probe.frames.count == 1);
+        CheckWrite(probe.frames.firstObject, 1, 1, nil);
+    }
+    PendingOpenProbe *probe = [[PendingOpenProbe alloc] initWithDevice:nil];
+    __block NSUInteger calls = 0;
+    [probe readBattery:^(ResonoBatterySnapshot *snapshot, NSString *error) {
+        assert(!snapshot && error);
+        calls++;
+    }];
+    [probe cancel];
+    TestChannel *lateChannel = [TestChannel new];
+    lateChannel.isOpen = YES;
+    [probe rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel *)lateChannel status:kIOReturnSuccess];
+    assert(calls == 1 && !probe.frames.count && !lateChannel.isOpen);
+    // A late open from the cancelled read must not send a command or complete the new setting.
+    [probe enableLDAC:^(NSString *error) { assert(!error); calls++; }];
+    lateChannel.isOpen = YES;
+    [lateChannel setDelegate:probe];
+    [probe rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel *)lateChannel status:kIOReturnSuccess];
+    assert(calls == 1 && !probe.frames.count && !lateChannel.isOpen);
+    [probe rfcommChannelOpenComplete:nil status:kIOReturnSuccess];
+    Deliver(probe, 1, 1, State(0, 1));
+    assert(calls == 2 && probe.frames.count == 1);
+}
+
 int main(void) {
     @autoreleasepool {
         CheckAmbient(NO);
         CheckAmbient(YES);
         CheckErrors();
         CheckLDAC();
+        CheckBatteryLevels();
+        CheckBatteryFailures();
         Probe *probe = [[Probe alloc] initWithDevice:nil];
         __block NSUInteger calls = 0;
         [probe setAmbientMode:5 completion:^(NSString *error) { assert(error); calls++; }];

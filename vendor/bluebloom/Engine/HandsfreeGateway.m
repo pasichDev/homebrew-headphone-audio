@@ -1,4 +1,5 @@
 #import "HandsfreeGateway.h"
+#include <limits.h>
 
 // AG supported features bitmap (HFP 1.8 §4.34.1 +BRSF): only bit 10, HF indicators, is declared, to receive battery level.
 // Without three-way calling and codec negotiation declared, the headphones do not send AT+CHLD or AT+BAC; when both sides support HF indicators, the SLC adds an AT+BIND round after AT+CMER (§4.2.1.6)
@@ -13,6 +14,18 @@ static NSString *const kIndicatorValues = @"+CIND: 1,0,0,0,5,0,5";
 // Apple accessory commands (Accessory Design Guidelines for Apple Devices, HFP section): the AG replies "+XAPL=iPhone,<features>",
 // feature bit 1 = battery reporting, bit 2 = charging/dock state; the headphones then report battery with AT+IPHONEACCEV. 7 matches macOS bluetoothd's reply without Siri
 static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
+
+static int ATUnsignedField(NSString *field) {
+    field = [field stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (!field.length) return -1;
+    int value = 0;
+    for (NSUInteger i = 0; i < field.length; i++) {
+        int digit = [field characterAtIndex:i] - '0';
+        if (digit < 0 || digit > 9 || value > (INT_MAX - digit) / 10) return -1;
+        value = value * 10 + digit;
+    }
+    return value;
+}
 
 @implementation HandsfreeGateway {
     L2CAPSocket *_socket;
@@ -61,6 +74,20 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
     [_socket send:[text dataUsingEncoding:NSASCIIStringEncoding]];
 }
 
+- (void)handleAccessoryEvent:(NSArray<NSString *> *)fields {
+    int count = ATUnsignedField(fields.firstObject);
+    if (count < 1 || fields.count != 1 + 2 * (NSUInteger)count) return;
+    int battery = -1, dock = -1;
+    for (NSUInteger i = 1; i < fields.count; i += 2) {
+        int key = ATUnsignedField(fields[i]), value = ATUnsignedField(fields[i + 1]);
+        if (key < 0 || value < 0 || (key == 1 && value > 9) || (key == 2 && value > 1)) return;
+        if (key == 1) battery = (value + 1) * 10;
+        if (key == 2) dock = value;
+    }
+    if (battery >= 0) [self updateBattery:battery];
+    if (dock >= 0) [self log:[NSString stringWithFormat:@"Headphones dock state %d", dock]];
+}
+
 - (void)handleCommand:(NSString *)command {
     NSString *upper = command.uppercaseString;
     if ([upper hasPrefix:@"AT+BRSF="]) {
@@ -90,18 +117,12 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
     } else if ([upper hasPrefix:@"AT+IPHONEACCEV="]) {
         // AT+IPHONEACCEV=<pair count>,<key>,<value>,…; key 1 = battery level, 0–9 maps to 10%–100% (same Apple guidelines as above)
         NSArray<NSString *> *fields = [[command substringFromIndex:15] componentsSeparatedByString:@","];
-        for (NSUInteger i = 1; i + 1 < fields.count; i += 2) {
-            int key = fields[i].intValue;
-            int value = fields[i + 1].intValue;
-            if (key == 1) [self updateBattery:(value + 1) * 10];
-            // Key 2 = dock state (same Apple guidelines); logged so it can be matched against how the link behaves
-            else if (key == 2) [self log:[NSString stringWithFormat:@"Headphones dock state %d", value]];
-        }
+        [self handleAccessoryEvent:fields];
         [self reply:@[] ok:YES];
     } else if ([upper hasPrefix:@"AT+BIEV="]) {
         // AT+BIEV=<indicator>,<value>; indicator 2 = battery level 0–100 (Bluetooth Assigned Numbers, HF Indicators)
         NSArray<NSString *> *fields = [[command substringFromIndex:8] componentsSeparatedByString:@","];
-        if (fields.count == 2 && fields[0].intValue == 2) [self updateBattery:fields[1].intValue];
+        if (fields.count == 2 && ATUnsignedField(fields[0]) == 2) [self updateBattery:ATUnsignedField(fields[1])];
         [self reply:@[] ok:YES];
     } else if ([upper isEqualToString:@"AT+COPS?"]) {
         [self reply:@[@"+COPS: 0,0,\"\""] ok:YES];
@@ -119,8 +140,7 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 }
 
 - (void)updateBattery:(int)percent {
-    percent = MAX(0, MIN(100, percent));
-    if (percent == _batteryPercent) return;
+    if (percent < 0 || percent > 100 || percent == _batteryPercent) return;
     _batteryPercent = percent;
     [self log:[NSString stringWithFormat:@"Headphones battery %d%%", percent]];
     if (_batteryHandler) _batteryHandler(percent);

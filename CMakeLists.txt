@@ -25,8 +25,8 @@ if(HEADPHONE_EXTENDED_CODECS)
 else()
     list(FILTER engine EXCLUDE REGEX "/Codec(LDAC|AptX)\\.m$")
 endif()
-add_library(playback OBJECT src/ResonoDiagnostics.m src/Route.m src/ResonoOutputVolume.m src/ResonoLiberty5Request.m
-    src/ResonoPlaybackPanel.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m
+add_library(playback OBJECT src/ResonoDiagnostics.m src/Route.m src/ResonoOutputVolume.m src/ResonoNativeVolume.m src/ResonoLiberty5Request.m
+    src/ResonoBatteryMonitor.m src/ResonoPlaybackPanel.m src/ResonoPlaybackDetails.m src/ResonoPlaybackSettings.m src/ResonoAppMenu.m
     src/AudioProcessing.c src/BitrateTrace.c src/CodecCheck.m ${engine})
 target_compile_definitions(playback PUBLIC HA_EXTENDED_CODECS=$<BOOL:${HEADPHONE_EXTENDED_CODECS}>)
 target_include_directories(playback PUBLIC src ${BB}/Engine ${BB}/Driver)
@@ -40,7 +40,7 @@ target_link_libraries(HeadphoneAudio PRIVATE playback)
 option(BUILD_TESTING "Build hardware-independent playback tests" OFF)
 include(CTest)
 if(BUILD_TESTING)
-    foreach(suite PlaybackSettings AudioProcessing MediaProcessing)
+    foreach(suite PlaybackSettings AudioProcessing MediaProcessing Volume BatteryMonitor)
         if(suite STREQUAL "AudioProcessing")
             set(extension c)
         else()
@@ -62,6 +62,12 @@ if(BUILD_TESTING)
     target_include_directories(input-tests PRIVATE src)
     target_link_libraries(input-tests PRIVATE "-framework Foundation" "-framework CoreAudio" "-framework IOBluetooth")
     add_test(NAME microphone-detection COMMAND input-tests)
+
+    add_executable(native-volume-tests tests/NativeVolumeTests.m)
+    target_compile_options(native-volume-tests PRIVATE -fobjc-arc -UNDEBUG)
+    target_include_directories(native-volume-tests PRIVATE src)
+    target_link_libraries(native-volume-tests PRIVATE "-framework Foundation" "-framework CoreAudio")
+    add_test(NAME native-volume COMMAND native-volume-tests)
 
     add_executable(diagnostic-tests tests/DiagnosticTests.m)
     target_link_libraries(diagnostic-tests PRIVATE playback)

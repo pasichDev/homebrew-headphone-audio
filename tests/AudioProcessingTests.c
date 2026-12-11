@@ -45,6 +45,20 @@ int main(void) {
     memcpy(pcm, original, sizeof(pcm));
     HAEQProcess(&eq, pcm, sizeof(pcm)/6);
     assert(memcmp(original, pcm, sizeof(pcm)) == 0);
+    HAPCMGain gain = {.current = 1, .target = 1};
+    HAApplyGain(&gain, pcm, sizeof(pcm)/6);
+    assert(memcmp(original, pcm, sizeof(pcm)) == 0);
+    HASetGain(&gain, 0.5, 0);
+    HAApplyGain(&gain, pcm, sizeof(pcm)/6);
+    assert(Get(pcm) == 4194304 && Get(pcm + 3) == -4194304);
+    HASetGain(&gain, 0, 480);
+    HAApplyGain(&gain, pcm, sizeof(pcm)/6);
+    for (size_t i = 0; i < sizeof(pcm); i++) assert(pcm[i] == 0);
+    HASetGain(&gain, 1.5, 2);
+    HASetGain(&gain, NAN, 0);
+    for (size_t i = 0; i < sizeof(pcm); i += 3) Put(pcm + i, 1000);
+    HAApplyGain(&gain, pcm, sizeof(pcm)/6);
+    assert(Get(pcm) == 500 && Get(pcm + 3) == 500 && Get(pcm + 6) == 1000 && Get(pcm + 9) == 1000);
 
     HAEQBand invalid = HAEQNormalizeBand((HAEQBand){NAN, INFINITY, -1});
     assert(invalid.frequencyHz == 1000 && invalid.gainDB == 0 && invalid.q == 1);

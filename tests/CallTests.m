@@ -11,6 +11,8 @@ static int musicStarts;
 #define DefaultDevice StubDefaultDevice
 #define Liberty5HasControlService StubControlService
 #define DefaultOutput StubDefaultOutput
+#define ResonoReadNativeVolume StubReadNativeVolume
+#define ResonoSetNativeVolume StubSetNativeVolume
 #define OutputTransport StubTransport
 #define OutputUID StubUID
 #define DeviceName StubName
@@ -24,10 +26,24 @@ static int musicStarts;
 
 static AudioObjectID selected;
 static BOOL visible;
+static BOOL nativeWritable;
+static double nativeLevel;
+static int nativeChanges;
 static int restoreCalls, pairCalls;
 static MicrophoneActivity activity = MicrophoneActive;
 AudioObjectID StubDefaultOutput(void) { return selected; }
-UInt32 StubTransport(AudioObjectID d) { return d == 1 ? kAudioDeviceTransportTypeBuiltIn : d ? kAudioDeviceTransportTypeBluetooth : 0; }
+UInt32 StubTransport(AudioObjectID d) { return d == 1 ? kAudioDeviceTransportTypeBuiltIn : d == 5 ? kAudioDeviceTransportTypeBluetoothLE : d ? kAudioDeviceTransportTypeBluetooth : 0; }
+BOOL StubReadNativeVolume(AudioObjectID d, double *level) {
+    if (!nativeWritable || d != selected || d == 1) return NO;
+    *level = nativeLevel;
+    return YES;
+}
+BOOL StubSetNativeVolume(AudioObjectID d, double level) {
+    if (!nativeWritable || d != selected || d == 1) return NO;
+    nativeLevel = level;
+    nativeChanges++;
+    return YES;
+}
 NSString *StubUID(AudioObjectID d) { return d == 1 ? @"speakers" : d == 2 ? @"AA-BB-CC-DD-EE-01:output" : d == 3 ? @"headset-B" : d == 4 ? @"AA-BB-CC-DD-EE-01:hfp" : nil; }
 NSString *StubName(AudioObjectID d) { return StubUID(d); }
 @interface HeadsetStub : NSObject
@@ -53,9 +69,14 @@ BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++;
 @interface PanelCheck : NSObject
 @property(copy) NSString *device, *status, *action;
 @property BOOL enabled, graph;
+@property double volume;
+@property BOOL trackingVolume;
 @end
 @implementation PanelCheck
 - (BOOL)detailsExpanded { return NO; }
+- (void)showBattery:(ResonoBatterySnapshot *)state overall:(NSInteger)percent volume:(double)level canChangeVolume:(BOOL)enabled {
+    self.volume = enabled ? level : NAN;
+}
 - (NSSize)preferredContentSize { return NSMakeSize(352,200); }
 - (void)showDevice:(NSString *)d status:(NSString *)s action:(NSString *)a enabled:(BOOL)e
     streaming:(BOOL)streaming paused:(BOOL)paused kbps:(double)kbps trace:(const HABitrateTrace *)trace time:(double)time {
@@ -192,6 +213,42 @@ int main(void) {
         [retry applyCodecSelection:settings];
         assert(musicStarts == before + 1);
         [retry ended:0];
+        ControllerCheck *cycling = [ControllerCheck new];
+        [cycling setValue:settings forKey:@"profile"];
+        [cycling setValue:@"AA-BB-CC-DD-EE-01" forKey:@"profileAddress"];
+        [cycling setValue:panel forKey:@"panel"];
+        [cycling start];
+        [cycling setValue:@(LinkStatusStreaming) forKey:@"linkStatus"];
+        [cycling refreshPanel:YES];
+        [cycling changePanelVolume:0.17];
+        A2DPSource *original = [cycling valueForKey:@"source"];
+        assert(original && fabs(original.playbackGain - 0.17) < 0.00001);
+        [cycling ended:0];
+        [cycling setValue:nil forKey:@"returnUID"];
+        [cycling start];
+        A2DPSource *replacement = [cycling valueForKey:@"source"];
+        assert(replacement && original != replacement && fabs(replacement.playbackGain - 0.17) < 0.00001);
+        [cycling ended:0];
+        [cycling setValue:nil forKey:@"returnUID"];
+        nativeWritable = YES;
+        nativeLevel = 0.25;
+        [cycling refreshPanel:YES];
+        assert(panel.volume == 0.25);
+        [cycling changePanelVolume:0.5];
+        assert(nativeChanges == 1 && nativeLevel == 0.5);
+        selected = 5; // Switching from Classic to LE in the middle of a drag.
+        panel.trackingVolume = YES;
+        [cycling refreshPanel:YES];
+        [cycling changePanelVolume:0.75];
+        assert(nativeChanges == 1);
+        panel.trackingVolume = NO;
+        [cycling refreshPanel:YES];
+        [cycling changePanelVolume:0.75];
+        assert(nativeChanges == 2 && nativeLevel == 0.75);
+        selected = 1;
+        [cycling refreshPanel:YES];
+        [cycling changePanelVolume:1];
+        assert(nativeChanges == 2 && isnan(panel.volume));
         [defaults removePersistentDomainForName:suite];
         puts("PASS disconnected panel, delayed pair, call deferral, unplug, timeout, cancel, alternate route and wake");
     }

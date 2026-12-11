@@ -145,6 +145,17 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
 - (BOOL)videoMode { return [[[self profile] objectForKey:@"videoMode"] isEqual:@YES]; }
 - (void)setVideoMode:(BOOL)videoMode { [self setValue:@(videoMode) forProfileField:@"videoMode"]; }
 
+- (double)playbackGain {
+    id stored = [self profile][@"playbackGain"];
+    if (![stored isKindOfClass:NSNumber.class]) return 1;
+    double gain = [stored doubleValue];
+    return gain >= 0 && gain <= 1 ? gain : 1;
+}
+- (void)setPlaybackGain:(double)gain {
+    if (gain >= 0 && gain <= 1 && gain != self.playbackGain)
+        [self setValue:@(gain) forProfileField:@"playbackGain"];
+}
+
 - (HAEQBand)equalizerBand {
     NSDictionary *band = [self profile][@"equalizer"];
     if (![band isKindOfClass:NSDictionary.class]) return HAEQDefaultBand();

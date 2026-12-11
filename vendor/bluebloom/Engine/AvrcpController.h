@@ -35,6 +35,7 @@ typedef NS_ENUM(uint8_t, AvrcpOperation) {
 // Query the headphones' capabilities and subscribe to volume changes if absolute volume is supported
 - (void)start;
 - (void)setAbsoluteVolume:(int)volume;
+- (void)setAbsoluteVolume:(int)volume completion:(nullable void (^)(int confirmedVolume))completion;
 - (void)close;
 
 @end

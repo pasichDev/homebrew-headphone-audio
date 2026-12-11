@@ -91,3 +91,9 @@
 "A headphone setting change is already in progress." = "Налаштування навушників уже змінюється.";
 "Liberty 5 did not confirm the noise control change." = "Liberty 5 не підтвердили зміну режиму шумоконтролю.";
 "Could not send command %02x-%02x (0x%08x)." = "Не вдалося надіслати команду %02x-%02x (0x%08x).";
+"Left" = "Лівий";
+"Right" = "Правий";
+"Case" = "Кейс";
+"Battery" = "Заряд";
+"%@, charging" = "%@, заряджається";
+"Playback volume" = "Гучність відтворення";

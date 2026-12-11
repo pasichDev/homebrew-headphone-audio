@@ -1,45 +1,154 @@
 #import "ResonoOutputVolume.h"
 #import "A2DPSource.h"
+#import "AvrcpController.h"
 #import "Route.h"
 #import <AudioToolbox/AudioHardwareService.h>
 #include <math.h>
 
-static BOOL Level(AudioObjectID device, Float32 *level) {
+static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
     AudioObjectPropertyAddress prop = {kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
                                       kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain};
     UInt32 size = sizeof(*level);
     if (!device || AudioObjectGetPropertyData(device, &prop, 0, NULL, &size, level) != noErr) return NO;
     prop.mSelector = kAudioDevicePropertyMute;
-    UInt32 muted = 0;
-    size = sizeof(muted);
-    if (AudioObjectGetPropertyData(device, &prop, 0, NULL, &size, &muted) == noErr && muted) *level = 0;
+    UInt32 mute = 0;
+    size = sizeof(mute);
+    *muted = AudioObjectGetPropertyData(device, &prop, 0, NULL, &size, &mute) == noErr && mute;
     return YES;
 }
 
 @implementation ResonoOutputVolume {
     __weak A2DPSource *_source;
     AudioObjectID _output;
-    int _remote;
-    Float32 _last;
+    double _amplifier;         // Last confirmed hardware position.
+    double _amplifierCeiling;  // A missing reply may leave the amplifier above that position.
+    BOOL _canWrite, _receivesAbsoluteVolume, _awaiting;
+    NSUInteger _requestID;
+    double _desired;
+    double _lastSystemLevel, _beforeMute;
+    BOOL _systemMuted;
 }
 - (instancetype)initWithSource:(A2DPSource *)source {
     if ((self = [super init])) {
         _source = source;
-        _remote = -1;
+        _amplifier = _amplifierCeiling = 1;
+        _level = _desired = source.playbackGain;
     }
     return self;
 }
-- (void)receivedRemoteVolume:(int)volume { _remote = volume; }
+- (void)applySoftwareLevel {
+    double gain = _amplifierCeiling > 0 ? fmin(1, _desired / _amplifierCeiling) : (_desired > 0 ? 1 : 0);
+    _source.playbackGain = gain;
+    // When a write is unconfirmed, this is an upper estimate until the next hardware report.
+    _level = _amplifierCeiling * gain;
+}
+- (void)receivedRemoteVolume:(int)volume {
+    if (volume < 0 || volume > 127) {
+        _canWrite = _receivesAbsoluteVolume = NO;
+        if (_awaiting) {
+            _requestID++;
+            _awaiting = NO;
+            [self applySoftwareLevel];
+        }
+        return;
+    }
+    _canWrite = _receivesAbsoluteVolume = YES;
+    _amplifier = volume / 127.0;
+    // A passive report, including the first after reconnection, never changes the sound.
+    if (_awaiting) {
+        _amplifierCeiling = fmax(_amplifierCeiling, _amplifier);
+        [self limitPendingGain];
+    } else {
+        _amplifierCeiling = _amplifier;
+        _level = _desired = _amplifier * _source.playbackGain;
+    }
+}
+- (BOOL)handleRemoteVolumeButton:(uint8_t)operation {
+    if (operation != AvrcpOperationVolumeUp && operation != AvrcpOperationVolumeDown) return NO;
+    // Headsets with absolute volume report their amplifier position independently.
+    // Keep using those reports even if the last write to the amplifier was rejected.
+    if (!_receivesAbsoluteVolume) {
+        double step = operation == AvrcpOperationVolumeUp ? 1.0 / 16 : -1.0 / 16;
+        [self setPanelLevel:self.level + step];
+    }
+    return YES;
+}
+- (void)limitPendingGain {
+    if (_desired == 0) _source.playbackGain = 0;
+    else if (_amplifierCeiling > 0 && _source.playbackGain * _amplifierCeiling > _desired)
+        _source.playbackGain = _desired / _amplifierCeiling;
+}
+- (void)applyRequestedLevel {
+    if (!_canWrite) { [self applySoftwareLevel]; return; }
+    _level = _desired;
+    if (_awaiting) {
+        [self limitPendingGain];
+        return;
+    }
+    double requested = _desired;
+    int command = (int)lround(requested * 127);
+    double previousCeiling = _amplifierCeiling;
+    // A headset can round an upward command to an unknown hardware step. Until its
+    // reply arrives, unity is the only reliable upper bound on its new position.
+    if (command / 127.0 > _amplifier) _amplifierCeiling = 1;
+    [self limitPendingGain];
+    NSUInteger requestID = ++_requestID;
+    _awaiting = YES;
+    __weak ResonoOutputVolume *weakSelf = self;
+    BOOL sent = [_source setRemoteVolume:command completion:^(int confirmed) {
+        ResonoOutputVolume *volume = weakSelf;
+        if (!volume || volume->_requestID != requestID) return;
+        volume->_awaiting = NO;
+        if (confirmed < 0 || confirmed > 127) {
+            volume->_canWrite = NO;
+            [volume applySoftwareLevel];
+        } else {
+            volume->_amplifier = volume->_amplifierCeiling = confirmed / 127.0;
+            if (volume->_desired != requested) { [volume applyRequestedLevel]; return; }
+            // Allow one AVRCP step for rounding. If the amplifier reports a larger
+            // overshoot or a nonzero mute floor, attenuate PCM to the requested level.
+            double amplifier = volume->_amplifier;
+            BOOL overshoot = amplifier - requested > 1.0 / 127 + 1e-12;
+            double gain = amplifier > 0 && (requested == 0 || overshoot) ? requested / amplifier : 1;
+            volume->_source.playbackGain = gain;
+            volume->_level = amplifier * gain;
+        }
+    }];
+    if (!sent) {
+        _amplifierCeiling = previousCeiling;
+        _awaiting = _canWrite = NO;
+        [self applySoftwareLevel];
+    }
+}
+- (void)setPanelLevel:(double)level {
+    if (!isfinite(level)) return;
+    _desired = fmin(1, fmax(0, level));
+    [self applyRequestedLevel];
+}
+- (void)observeOutput:(AudioObjectID)device level:(double)level muted:(BOOL)muted {
+    if (_output == device) {
+        if (muted && !_systemMuted) {
+            _beforeMute = self.level;
+            [self setPanelLevel:0];
+        } else if (!muted && _systemMuted) {
+            if (self.level == 0) [self setPanelLevel:_beforeMute];
+        } else if (!muted && fabs(level - _lastSystemLevel) > 0.003) {
+            [self setPanelLevel:self.level + level - _lastSystemLevel];
+        }
+    } else _beforeMute = 0;
+    _output = device;
+    _lastSystemLevel = level;
+    _systemMuted = muted;
+}
 - (void)poll {
     AudioObjectID device = DefaultOutput();
     Float32 level = 0;
-    if (!Level(device, &level)) { _output = 0; return; }
-    // A change of output during takeover is not a user volume adjustment.
-    if (device == _output && _remote >= 0 && fabsf(level - _last) > 0.003f) {
-        int target = (int)lroundf(fminf(1, fmaxf(0, level)) * 127);
-        if ([_source setRemoteVolume:target]) _remote = target;
+    BOOL muted = NO;
+    // Ignore the Bluetooth device itself. Its own AVRCP changes can update Core Audio.
+    if (OutputTransport(device) != kAudioDeviceTransportTypeBuiltIn || !ReadVolume(device, &level, &muted)) {
+        _output = 0;
+        return;
     }
-    _output = device;
-    _last = level;
+    [self observeOutput:device level:level muted:muted];
 }
 @end

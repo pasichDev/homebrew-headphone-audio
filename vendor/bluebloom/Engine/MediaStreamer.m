@@ -129,6 +129,7 @@ static void *MediaThreadMain(void *context) {
     L2CAPSocket *_socket;
     double _rate;
     HAEqualizer _eq;
+    HAPCMGain _gain;
     SystemAudioSource *_liveCapture;
     uint64_t _initialCaptureDrops;
     BOOL _videoMode;
@@ -204,6 +205,7 @@ static void *MediaThreadMain(void *context) {
         _socket = socket;
         _rate = rate;
         HAEQInitialize(&_eq, rate);
+        _gain = (HAPCMGain){.current = 1, .target = 1};
         if ([source isKindOfClass:SystemAudioSource.class]) {
             _liveCapture = (SystemAudioSource *)source;
             _initialCaptureDrops = _liveCapture.droppedFrames;
@@ -254,6 +256,17 @@ static void *MediaThreadMain(void *context) {
     HAEQBand band = _eq.band;
     pthread_mutex_unlock(&_lock);
     return band;
+}
+- (double)playbackGain {
+    pthread_mutex_lock(&_lock);
+    double target = _gain.target;
+    pthread_mutex_unlock(&_lock);
+    return target;
+}
+- (void)setPlaybackGain:(double)gain {
+    pthread_mutex_lock(&_lock);
+    HASetGain(&_gain, gain, _framesConsumed ? (size_t)(_rate * 0.005) : 0);
+    pthread_mutex_unlock(&_lock);
 }
 - (void)setEqualizerBand:(HAEQBand)band {
     pthread_mutex_lock(&_lock);
@@ -727,6 +740,7 @@ static void *MediaThreadMain(void *context) {
     uint64_t begin = mach_absolute_time();
     NSString *error = nil;
     HAEQProcess(&_eq, pcm, perCall);
+    HAApplyGain(&_gain, pcm, perCall);
     NSArray<NSData *> *packets = [_encoder encode:pcm error:&error];
     double seconds = BBTicksToSeconds(mach_absolute_time() - begin);
     if (!packets) {

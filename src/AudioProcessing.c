@@ -1,5 +1,6 @@
 #include "AudioProcessing.h"
 #include <math.h>
+#include <string.h>
 
 HAEQBand HAEQDefaultBand(void) { return (HAEQBand){1000, 0, 1}; }
 
@@ -59,22 +60,55 @@ static double Filter(HAEQFilter *f, unsigned channel, double sample) {
     return out;
 }
 
+static int32_t ReadS24(const uint8_t *p) {
+    int32_t raw = (int32_t)(p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16));
+    return (raw & 0x800000) ? raw - 0x1000000 : raw;
+}
+
+static void WriteS24(uint8_t *p, int32_t sample) {
+    p[0] = (uint8_t)sample;
+    p[1] = (uint8_t)((uint32_t)sample >> 8);
+    p[2] = (uint8_t)((uint32_t)sample >> 16);
+}
+
 void HAEQProcess(HAEqualizer *eq, uint8_t *stereoS24LE, size_t frames) {
     if (eq->current.bypass && eq->transitionLeft == 0) return;
     for (size_t i = 0; i < frames; i++) {
         double oldMix = eq->transitionLeft ? (double)eq->transitionLeft / eq->transitionLength : 0;
         for (unsigned ch = 0; ch < 2; ch++) {
             uint8_t *p = stereoS24LE + 6 * i + 3 * ch;
-            int32_t raw = (int32_t)(p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16));
-            if (raw & 0x800000) raw -= 0x1000000;
+            int32_t raw = ReadS24(p);
             double value = Filter(&eq->current, ch, raw);
             if (eq->transitionLeft) value += oldMix * (Filter(&eq->previous, ch, raw) - value);
             int32_t code = (int32_t)lrint(fmax(-8388608.0, fmin(8388607.0, value)));
-            p[0] = (uint8_t)code;
-            p[1] = (uint8_t)((uint32_t)code >> 8);
-            p[2] = (uint8_t)((uint32_t)code >> 16);
+            WriteS24(p, code);
         }
         if (eq->transitionLeft) eq->transitionLeft--;
+    }
+}
+
+void HASetGain(HAPCMGain *gain, double target, size_t transitionFrames) {
+    if (!isfinite(target)) return;
+    target = fmin(1, fmax(0, target));
+    if (target == gain->target) return;
+    gain->target = target;
+    gain->remaining = target == 0 ? 0 : transitionFrames;
+    if (!gain->remaining) gain->current = target;
+}
+
+void HAApplyGain(HAPCMGain *gain, uint8_t *pcm, size_t frames) {
+    if (gain->remaining == 0 && gain->current == 1) return;
+    if (gain->remaining == 0 && gain->current == 0) {
+        memset(pcm, 0, frames * 6);
+        return;
+    }
+    for (size_t i = 0; i < frames; i++, pcm += 6) {
+        if (gain->remaining) {
+            gain->current += (gain->target - gain->current) / gain->remaining;
+            if (!--gain->remaining) gain->current = gain->target;
+        }
+        WriteS24(pcm, (int32_t)lrint(ReadS24(pcm) * gain->current));
+        WriteS24(pcm + 3, (int32_t)lrint(ReadS24(pcm + 3) * gain->current));
     }
 }
 

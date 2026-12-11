@@ -39,5 +39,13 @@ void HAEQInitialize(HAEqualizer *eq, double sampleRate);
 void HAEQSetBand(HAEqualizer *eq, HAEQBand band);
 void HAEQProcess(HAEqualizer *eq, uint8_t *stereoS24LE, size_t frames);
 
+typedef struct {
+    double current, target;
+    size_t remaining;
+} HAPCMGain;
+
+void HASetGain(HAPCMGain *gain, double target, size_t transitionFrames);
+void HAApplyGain(HAPCMGain *gain, uint8_t *stereoS24LE, size_t frames);
+
 // The live capture consumer trims old audio only after a queue overrun.
 size_t HACaptureFramesToTrim(double rate, size_t arrivalChunk, size_t queued, bool videoMode);

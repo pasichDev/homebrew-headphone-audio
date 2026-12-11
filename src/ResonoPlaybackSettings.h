@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) CodecOptions *options;
 @property (nonatomic) HAEQBand equalizerBand;
 @property (nonatomic) BOOL videoMode;
+@property (nonatomic) double playbackGain;
 - (void)rememberCapabilities:(NSArray<RemoteCodec *> *)codecs;
 - (void)rememberCodec:(CodecID)codec maximumKbps:(double)maximum;
 - (BOOL)shouldStream:(NSArray<RemoteCodec *> *)codecs;

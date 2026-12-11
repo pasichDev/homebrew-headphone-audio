@@ -1,5 +1,5 @@
 diff --git a/Engine/A2DPSource.h b/Engine/A2DPSource.h
-index 39556a0..c2e28ae 100644
+index 39556a0..b01e4fe 100644
 --- a/Engine/A2DPSource.h
 +++ b/Engine/A2DPSource.h
 @@ -6,6 +6,7 @@
@@ -19,20 +19,30 @@ index 39556a0..c2e28ae 100644
  // Codec options; while streaming use updateOptions: instead
  @property (nonatomic, copy) CodecOptions *options;
  // YES: don't ask bluetoothd to connect, wait until the link comes up by itself (the headphones power on and connect to this Mac,
-@@ -88,6 +91,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+@@ -88,6 +91,12 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
  @property (nonatomic, readonly) CodecFallbackReason fallbackReason;
  // Over-the-air bitrate over the last 1 second (kbps); 0 when not streaming
  @property (nonatomic, readonly) double recentKbps;
 +// Media controls apply to the current streamer and survive reconfiguration.
 +@property (nonatomic) HAEQBand equalizerBand;
++@property (nonatomic) double playbackGain;
 +@property (nonatomic) BOOL videoMode;
 +@property (nonatomic, readonly) HAMediaHealth health;
 +@property (nonatomic, readonly) BOOL hasMediaHealth;
  // Captured audio thrown away because the link could not carry it in time, in seconds, counted since the capture started (it
  // starts again with a new session); what is heard as dropouts. 0 without live capture
  @property (nonatomic, readonly) double droppedSeconds;
+@@ -116,6 +125,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+ @property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation);
+ // Set headphone volume 0–127 via AVRCP; returns NO when there is no AVRCP channel
+ - (BOOL)setRemoteVolume:(int)volume;
++// On a queued request reports the level confirmed by the peer, or -1 on failure.
++- (BOOL)setRemoteVolume:(int)volume completion:(nullable void (^)(int confirmedVolume))completion;
+ - (void)start;
+ - (void)stopWithReason:(NSString *)reason exitCode:(int)exitCode;
+ @end
 diff --git a/Engine/A2DPSource.m b/Engine/A2DPSource.m
-index 5ac9995..5c62829 100644
+index 5ac9995..1a10a35 100644
 --- a/Engine/A2DPSource.m
 +++ b/Engine/A2DPSource.m
 @@ -179,6 +179,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
@@ -43,15 +53,16 @@ index 5ac9995..5c62829 100644
  @end
  
  @implementation SinkEndpoint
-@@ -326,6 +327,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
+@@ -326,6 +327,8 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
          _failedCodecs = [NSMutableDictionary dictionary];
          _unsettableRates = [NSMutableSet set];
          _options = [CodecOptions new];
 +        _equalizerBand = HAEQDefaultBand();
++        _playbackGain = 1;
          _useGetAllCapabilities = YES;
          _batteryPercent = -1;
      }
-@@ -372,18 +374,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -372,18 +375,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
      _audioGuard = [[HeadsetAudioGuard alloc] initWithAddress:_device.addressString];
      _audioGuard.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
      [_audioGuard start];
@@ -95,7 +106,20 @@ index 5ac9995..5c62829 100644
      __weak typeof(self) weakSelf = self;
      void (^watchSession)(ClassicSession *, BOOL) = ^(ClassicSession *session, BOOL critical) {
          NSString *label = session.label;
-@@ -1221,7 +1240,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -834,8 +854,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+ }
+ 
+ - (BOOL)setRemoteVolume:(int)volume {
++    return [self setRemoteVolume:volume completion:nil];
++}
++- (BOOL)setRemoteVolume:(int)volume completion:(void (^)(int))completion {
+     if (!_avrcp.absoluteVolumeSupported) return NO;
+-    [_avrcp setAbsoluteVolume:volume];
++    [_avrcp setAbsoluteVolume:volume completion:completion];
+     return YES;
+ }
+ 
+@@ -1221,7 +1244,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
          }
          case kSigDelayReport:
              // Delay is big-endian 16-bit in units of 0.1ms: BlueZ avdtp.c struct delay_req and L2054 ntohs(req->delay)
@@ -104,7 +128,7 @@ index 5ac9995..5c62829 100644
                  _headsetDelayMs = (payload[1] << 8 | payload[2]) / 10.0;
                  BBLog(@"  Headphones report playback delay %.1f ms", _headsetDelayMs);
              }
-@@ -1406,14 +1425,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1406,14 +1429,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
  - (void)capabilitiesDone {
      NSMutableArray<RemoteCodec *> *codecs = [NSMutableArray array];
      NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -123,7 +147,7 @@ index 5ac9995..5c62829 100644
      }
      _remoteCodecs = codecs;
      BBLog(@"Result: the headphones declare %@", names.count ? [names componentsJoinedByString:@", "] : @"(no audio Sink endpoint)");
-@@ -1461,13 +1479,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1461,13 +1483,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
      }
      NSMutableArray<SinkEndpoint *> *candidates = [NSMutableArray array];
      for (CodecID codec in order) {
@@ -146,7 +170,7 @@ index 5ac9995..5c62829 100644
      }
      // A process tap follows the system output device, so its sample rate cannot be changed; the virtual device is set by this
      // session (except values already tried and found unsettable, and all of them while another program holds the device
-@@ -1515,12 +1538,16 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1515,12 +1542,16 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
          }
          if (rate) {
              CodecConfiguration *configuration = [endpoint.codec configurationForCapability:endpoint.codecElement sampleRate:rate options:_options];
@@ -165,7 +189,7 @@ index 5ac9995..5c62829 100644
          }
          // Report to the UI the first higher-priority codec that could not be used
          if (!choice.fallbackCodec) {
-@@ -1622,6 +1649,7 @@ static NSString *ProcessLabel(pid_t pid) {
+@@ -1622,6 +1653,7 @@ static NSString *ProcessLabel(pid_t pid) {
  - (void)sendConfiguration:(CodecConfiguration *)configuration endpoint:(SinkEndpoint *)endpoint {
      if (endpoint != _chosen) _configureRetries = 0;
      _chosen = endpoint;
@@ -173,7 +197,7 @@ index 5ac9995..5c62829 100644
      _codec = endpoint.codec;
      _configuration = configuration;
      NSMutableData *request = [NSMutableData data];
-@@ -1664,8 +1692,10 @@ static NSString *ProcessLabel(pid_t pid) {
+@@ -1664,8 +1696,10 @@ static NSString *ProcessLabel(pid_t pid) {
                  [self stopWithReason:@"Headphone endpoint never became idle (0x31)" exitCode:SourceExitHeadsetBusy];
                  return;
              }
@@ -186,7 +210,7 @@ index 5ac9995..5c62829 100644
              self->_configuration = nil;
              self->_configuredDelayReporting = NO;
              [self configure];
-@@ -1718,10 +1748,8 @@ static const double kQuietPollInterval = 0.02;
+@@ -1718,10 +1752,8 @@ static const double kQuietPollInterval = 0.02;
  
  // Another endpoint with the same codec that is not in use and has not reported busy this time
  - (nullable SinkEndpoint *)idleEndpointLike:(SinkEndpoint *)endpoint {
@@ -199,22 +223,28 @@ index 5ac9995..5c62829 100644
  }
  
  - (void)open {
-@@ -1906,6 +1934,8 @@ static const double kQuietPollInterval = 0.02;
+@@ -1906,6 +1938,9 @@ static const double kQuietPollInterval = 0.02;
              return;
          }
          _streamer = [[MediaStreamer alloc] initWithSocket:_media rate:_configuration.sampleRate source:source encoder:encoder label:_codec.displayName];
 +        _streamer.equalizerBand = _equalizerBand;
++        _streamer.playbackGain = _playbackGain;
 +        _streamer.videoMode = _videoMode;
          __weak typeof(self) weakSelf = self;
          _streamer.failureHandler = ^(NSString *reason) { [weakSelf encoderFailed:reason]; };
          _streamer.stallHandler = ^(double maxKbps) { [weakSelf mediaStalled:maxKbps]; };
-@@ -1940,6 +1970,22 @@ static const double kQuietPollInterval = 0.02;
+@@ -1940,6 +1975,27 @@ static const double kQuietPollInterval = 0.02;
      }
  }
  
 +- (void)setEqualizerBand:(HAEQBand)band {
 +    _equalizerBand = HAEQNormalizeBand(band);
 +    _streamer.equalizerBand = _equalizerBand;
++}
++- (void)setPlaybackGain:(double)gain {
++    if (!isfinite(gain)) return;
++    _playbackGain = fmin(1, fmax(0, gain));
++    _streamer.playbackGain = _playbackGain;
 +}
 +
 +- (void)setVideoMode:(BOOL)videoMode {
@@ -231,7 +261,7 @@ index 5ac9995..5c62829 100644
  - (double)recentKbps {
      return _state == SourceStateStreaming ? _streamer.recentKbps : 0;
  }
-@@ -2123,7 +2169,11 @@ static const double kQuietPollInterval = 0.02;
+@@ -2123,7 +2179,11 @@ static const double kQuietPollInterval = 0.02;
      _options = [options copy];
      // The user just changed the preferred codec: retry it even if it failed before (other setting changes do not clear
      // failures, to avoid repeated retries interrupting playback)
@@ -244,7 +274,7 @@ index 5ac9995..5c62829 100644
      [self reconsiderConfiguration:@"Codec options changed"];
  }
  
-@@ -2331,6 +2381,7 @@ static const double kQuietPollInterval = 0.02;
+@@ -2331,6 +2391,7 @@ static const double kQuietPollInterval = 0.02;
      if (_stopping) return;
      _stopping = YES;
      _exitCode = exitCode;
@@ -252,6 +282,76 @@ index 5ac9995..5c62829 100644
      BOOL normal = exitCode == 0 || exitCode == 130 || exitCode == SourceExitHandedToSystem || exitCode == SourceExitRetryNow;
      BBLog(@"%@: %@", normal ? @"Ended" : @"Failed", reason);
      if (_raceTimer) {
+diff --git a/Engine/AvrcpController.h b/Engine/AvrcpController.h
+index 6c531a8..f155222 100644
+--- a/Engine/AvrcpController.h
++++ b/Engine/AvrcpController.h
+@@ -35,6 +35,7 @@ typedef NS_ENUM(uint8_t, AvrcpOperation) {
+ // Query the headphones' capabilities and subscribe to volume changes if absolute volume is supported
+ - (void)start;
+ - (void)setAbsoluteVolume:(int)volume;
++- (void)setAbsoluteVolume:(int)volume completion:(nullable void (^)(int confirmedVolume))completion;
+ - (void)close;
+ 
+ @end
+diff --git a/Engine/AvrcpController.m b/Engine/AvrcpController.m
+index 9eb94da..b856b5f 100644
+--- a/Engine/AvrcpController.m
++++ b/Engine/AvrcpController.m
+@@ -78,7 +78,9 @@ static const int kCapabilityAttempts = 3;
+         socket.packetHandler = ^(NSData *data) { [weakSelf received:data]; };
+         socket.closedHandler = ^{
+             typeof(self) strongSelf = weakSelf;
+-            if (strongSelf && strongSelf->_closedHandler) strongSelf->_closedHandler();
++            if (!strongSelf) return;
++            [strongSelf close];
++            if (strongSelf->_closedHandler) strongSelf->_closedHandler();
+         };
+     }
+     return self;
+@@ -301,15 +303,38 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
+ }
+ 
+ - (void)setAbsoluteVolume:(int)volume {
+-    if (!_absoluteVolumeSupported) return;
++    [self setAbsoluteVolume:volume completion:nil];
++}
++
++- (void)setAbsoluteVolume:(int)volume completion:(void (^)(int))completion {
++    if (!_absoluteVolumeSupported || _closed || _pending.count >= 16) {
++        if (completion) completion(-1);
++        return;
++    }
+     uint8_t value = (uint8_t)MAX(0, MIN(127, volume));
+-    [self sendVendor:kCtypeControl pdu:kPduSetAbsoluteVolume params:&value length:1 reply:^(uint8_t ctype, const uint8_t *params, size_t length) {
+-        if (ctype != kCtypeAccepted) [self log:[NSString stringWithFormat:@"AVRCP: set volume rejected (response 0x%X)", ctype]];
+-    }];
++    __weak AvrcpController *weakSelf = self;
++    __block BOOL finished = NO;
++    VendorReply reply = ^(uint8_t ctype, const uint8_t *params, size_t length) {
++        if (finished || ctype == kCtypeInterim) return;
++        finished = YES;
++        int confirmed = ctype == kCtypeAccepted && length == 1 && params[0] <= 127 ? params[0] : -1;
++        if (confirmed < 0) [weakSelf log:[NSString stringWithFormat:@"AVRCP: set volume failed (response 0x%X)", ctype]];
++        if (completion) completion(confirmed);
++    };
++    uint8_t label = [self sendVendor:kCtypeControl pdu:kPduSetAbsoluteVolume params:&value length:1 reply:reply];
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCapabilityRetrySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
++        if (finished) return;
++        finished = YES;
++        AvrcpController *controller = weakSelf;
++        if (controller && controller->_pending[@(label)] == reply) [controller->_pending removeObjectForKey:@(label)];
++        if (completion) completion(-1);
++    });
+ }
+ 
+ - (void)close {
+     _closed = YES;
++    [_pending removeAllObjects];
++    _socket.packetHandler = nil;
+     _socket.closedHandler = nil;
+     [_socket close];
+ }
 diff --git a/Engine/CodecLDAC.m b/Engine/CodecLDAC.m
 index c733bda..64c260e 100644
 --- a/Engine/CodecLDAC.m
@@ -324,8 +424,89 @@ index c733bda..64c260e 100644
                                      guardKey:A2DPGuardKey(self.identifier, options) error:error];
  }
  
+diff --git a/Engine/HandsfreeGateway.m b/Engine/HandsfreeGateway.m
+index 9ad6286..339b29b 100644
+--- a/Engine/HandsfreeGateway.m
++++ b/Engine/HandsfreeGateway.m
+@@ -1,4 +1,5 @@
+ #import "HandsfreeGateway.h"
++#include <limits.h>
+ 
+ // AG supported features bitmap (HFP 1.8 §4.34.1 +BRSF): only bit 10, HF indicators, is declared, to receive battery level.
+ // Without three-way calling and codec negotiation declared, the headphones do not send AT+CHLD or AT+BAC; when both sides support HF indicators, the SLC adds an AT+BIND round after AT+CMER (§4.2.1.6)
+@@ -14,6 +15,18 @@ static NSString *const kIndicatorValues = @"+CIND: 1,0,0,0,5,0,5";
+ // feature bit 1 = battery reporting, bit 2 = charging/dock state; the headphones then report battery with AT+IPHONEACCEV. 7 matches macOS bluetoothd's reply without Siri
+ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
+ 
++static int ATUnsignedField(NSString *field) {
++    field = [field stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
++    if (!field.length) return -1;
++    int value = 0;
++    for (NSUInteger i = 0; i < field.length; i++) {
++        int digit = [field characterAtIndex:i] - '0';
++        if (digit < 0 || digit > 9 || value > (INT_MAX - digit) / 10) return -1;
++        value = value * 10 + digit;
++    }
++    return value;
++}
++
+ @implementation HandsfreeGateway {
+     L2CAPSocket *_socket;
+     NSMutableData *_buffer;
+@@ -61,6 +74,20 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
+     [_socket send:[text dataUsingEncoding:NSASCIIStringEncoding]];
+ }
+ 
++- (void)handleAccessoryEvent:(NSArray<NSString *> *)fields {
++    int count = ATUnsignedField(fields.firstObject);
++    if (count < 1 || fields.count != 1 + 2 * (NSUInteger)count) return;
++    int battery = -1, dock = -1;
++    for (NSUInteger i = 1; i < fields.count; i += 2) {
++        int key = ATUnsignedField(fields[i]), value = ATUnsignedField(fields[i + 1]);
++        if (key < 0 || value < 0 || (key == 1 && value > 9) || (key == 2 && value > 1)) return;
++        if (key == 1) battery = (value + 1) * 10;
++        if (key == 2) dock = value;
++    }
++    if (battery >= 0) [self updateBattery:battery];
++    if (dock >= 0) [self log:[NSString stringWithFormat:@"Headphones dock state %d", dock]];
++}
++
+ - (void)handleCommand:(NSString *)command {
+     NSString *upper = command.uppercaseString;
+     if ([upper hasPrefix:@"AT+BRSF="]) {
+@@ -90,18 +117,12 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
+     } else if ([upper hasPrefix:@"AT+IPHONEACCEV="]) {
+         // AT+IPHONEACCEV=<pair count>,<key>,<value>,…; key 1 = battery level, 0–9 maps to 10%–100% (same Apple guidelines as above)
+         NSArray<NSString *> *fields = [[command substringFromIndex:15] componentsSeparatedByString:@","];
+-        for (NSUInteger i = 1; i + 1 < fields.count; i += 2) {
+-            int key = fields[i].intValue;
+-            int value = fields[i + 1].intValue;
+-            if (key == 1) [self updateBattery:(value + 1) * 10];
+-            // Key 2 = dock state (same Apple guidelines); logged so it can be matched against how the link behaves
+-            else if (key == 2) [self log:[NSString stringWithFormat:@"Headphones dock state %d", value]];
+-        }
++        [self handleAccessoryEvent:fields];
+         [self reply:@[] ok:YES];
+     } else if ([upper hasPrefix:@"AT+BIEV="]) {
+         // AT+BIEV=<indicator>,<value>; indicator 2 = battery level 0–100 (Bluetooth Assigned Numbers, HF Indicators)
+         NSArray<NSString *> *fields = [[command substringFromIndex:8] componentsSeparatedByString:@","];
+-        if (fields.count == 2 && fields[0].intValue == 2) [self updateBattery:fields[1].intValue];
++        if (fields.count == 2 && ATUnsignedField(fields[0]) == 2) [self updateBattery:ATUnsignedField(fields[1])];
+         [self reply:@[] ok:YES];
+     } else if ([upper isEqualToString:@"AT+COPS?"]) {
+         [self reply:@[@"+COPS: 0,0,\"\""] ok:YES];
+@@ -119,8 +140,7 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
+ }
+ 
+ - (void)updateBattery:(int)percent {
+-    percent = MAX(0, MIN(100, percent));
+-    if (percent == _batteryPercent) return;
++    if (percent < 0 || percent > 100 || percent == _batteryPercent) return;
+     _batteryPercent = percent;
+     [self log:[NSString stringWithFormat:@"Headphones battery %d%%", percent]];
+     if (_batteryHandler) _batteryHandler(percent);
 diff --git a/Engine/MediaStreamer.h b/Engine/MediaStreamer.h
-index bcf2ab7..db34087 100644
+index bcf2ab7..06a4733 100644
 --- a/Engine/MediaStreamer.h
 +++ b/Engine/MediaStreamer.h
 @@ -7,6 +7,7 @@
@@ -336,36 +517,39 @@ index bcf2ab7..db34087 100644
  
  NS_ASSUME_NONNULL_BEGIN
  
-@@ -20,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
+@@ -20,6 +21,10 @@ NS_ASSUME_NONNULL_BEGIN
  @property (nonatomic, copy, nullable) void (^stallHandler)(double maxKbps);
  // Bitrate actually written into the media channel over the last second (kbps, including RTP headers); readable from any thread
  @property (nonatomic, readonly) double recentKbps;
 +@property (nonatomic) HAEQBand equalizerBand;
++@property (nonatomic) double playbackGain;
 +@property (nonatomic) BOOL videoMode;
 +@property (nonatomic, readonly) HAMediaHealth health;
  @property (nonatomic, readonly) id<A2DPEncoder> encoder;
  
  - (instancetype)initWithSocket:(L2CAPSocket *)socket rate:(double)rate source:(id<PCMSource>)source
 diff --git a/Engine/MediaStreamer.m b/Engine/MediaStreamer.m
-index 058150b..0bc2e58 100644
+index 058150b..5c28d03 100644
 --- a/Engine/MediaStreamer.m
 +++ b/Engine/MediaStreamer.m
-@@ -128,6 +128,10 @@ static void *MediaThreadMain(void *context) {
+@@ -128,6 +128,11 @@ static void *MediaThreadMain(void *context) {
  @implementation MediaStreamer {
      L2CAPSocket *_socket;
      double _rate;
 +    HAEqualizer _eq;
++    HAPCMGain _gain;
 +    SystemAudioSource *_liveCapture;
 +    uint64_t _initialCaptureDrops;
 +    BOOL _videoMode;
      id<PCMSource> _source;
      NSString *_label;
      // Threading. _lock guards everything below, the encoder and the handlers. The media thread holds it while it pumps and
-@@ -199,6 +203,11 @@ static void *MediaThreadMain(void *context) {
+@@ -199,6 +204,12 @@ static void *MediaThreadMain(void *context) {
      if ((self = [super init])) {
          _socket = socket;
          _rate = rate;
 +        HAEQInitialize(&_eq, rate);
++        _gain = (HAPCMGain){.current = 1, .target = 1};
 +        if ([source isKindOfClass:SystemAudioSource.class]) {
 +            _liveCapture = (SystemAudioSource *)source;
 +            _initialCaptureDrops = _liveCapture.droppedFrames;
@@ -373,7 +557,7 @@ index 058150b..0bc2e58 100644
          _source = source;
          _encoder = encoder;
          _label = [label copy];
-@@ -240,6 +249,45 @@ static void *MediaThreadMain(void *context) {
+@@ -240,6 +251,56 @@ static void *MediaThreadMain(void *context) {
      return _recentKbps;
  }
  
@@ -382,6 +566,17 @@ index 058150b..0bc2e58 100644
 +    HAEQBand band = _eq.band;
 +    pthread_mutex_unlock(&_lock);
 +    return band;
++}
++- (double)playbackGain {
++    pthread_mutex_lock(&_lock);
++    double target = _gain.target;
++    pthread_mutex_unlock(&_lock);
++    return target;
++}
++- (void)setPlaybackGain:(double)gain {
++    pthread_mutex_lock(&_lock);
++    HASetGain(&_gain, gain, _framesConsumed ? (size_t)(_rate * 0.005) : 0);
++    pthread_mutex_unlock(&_lock);
 +}
 +- (void)setEqualizerBand:(HAEQBand)band {
 +    pthread_mutex_lock(&_lock);
@@ -419,11 +614,12 @@ index 058150b..0bc2e58 100644
  - (id<A2DPEncoder>)encoder {
      pthread_mutex_lock(&_lock);
      id<A2DPEncoder> encoder = _encoder;
-@@ -678,6 +726,7 @@ static void *MediaThreadMain(void *context) {
+@@ -678,6 +739,8 @@ static void *MediaThreadMain(void *context) {
      _framesSincePacket += perCall;
      uint64_t begin = mach_absolute_time();
      NSString *error = nil;
 +    HAEQProcess(&_eq, pcm, perCall);
++    HAApplyGain(&_gain, pcm, perCall);
      NSArray<NSData *> *packets = [_encoder encode:pcm error:&error];
      double seconds = BBTicksToSeconds(mach_absolute_time() - begin);
      if (!packets) {

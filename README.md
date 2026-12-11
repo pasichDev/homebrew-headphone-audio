@@ -33,11 +33,13 @@ Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, 
 
 | Control | What it does |
 | --- | --- |
+| **Volume** | Drag the slider in the main panel during playback. The app adjusts the headset's own volume when it acknowledges the command, or adjusts the audio before encoding. On a macOS-managed Bluetooth output the slider uses the system volume control when available. |
+| **Battery** | Liberty 5 shows the last reported levels for Left, Right and Case, with a charging indicator on either earbud when reported. Other headsets can show one overall reading during a stream. Unavailable readings stay hidden. |
 | **Connection details → Sound → Codec** | Stay on Automatic or prefer a codec discovered on this pair. The main panel shows the actual result. |
 | **LDAC quality** | Choose Adaptive or a fixed target. At 48/96 kHz the fixed levels are 330, 660 and 990 kb/s. |
 | **Playback mode** | Music tolerates a longer capture queue during congestion. Video trims stale audio sooner. |
 | **Parametric EQ** | Set center frequency, gain and Q for one stereo band before encoding. Reset EQ restores flat playback. |
-| **Connection** | Inspect the last advertised codecs, rates and channel modes. During a stream, check packets sent, write errors, buffer-full events, dropped frames and the estimated sender queue. Headset delay and battery appear when reported. |
+| **Connection** | Inspect the last advertised codecs, rates and channel modes. During a stream, check packets sent, write errors, buffer-full events, dropped frames and the estimated sender queue. Headset delay appears when reported. |
 
 Codec preference, LDAC quality, EQ and playback mode are saved separately for each headset. When a remembered pair reconnects or the Mac wakes, automatic playback can resume once that pair is the selected output again. Physical testing so far covers short LDAC sessions with soundcore Liberty 5. Other models can advertise the same codecs. [Compatibility and measurement guide](docs/COMPATIBILITY.md) · [Testing checklist](docs/CHECKLIST.md)
 

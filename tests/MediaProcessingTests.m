@@ -62,6 +62,19 @@
 }
 @end
 
+static void StreamPackets(MediaStreamer *stream, int receiver) {
+    uint64_t goal = stream.health.packetsSent + 16;
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+    uint8_t buffer[128];
+    [stream start];
+    while (stream.health.packetsSent < goal && deadline.timeIntervalSinceNow > 0) {
+        (void)recv(receiver, buffer, sizeof(buffer), MSG_DONTWAIT);
+        usleep(2000);
+    }
+    [stream pause];
+    assert(stream.health.packetsSent >= goal);
+}
+
 int main(void) {
     @autoreleasepool {
         int pair[2];
@@ -73,17 +86,20 @@ int main(void) {
         stream.videoMode = YES;
         assert(capture.videoMode && !stream.health.available);
         stream.equalizerBand = (HAEQBand){1000, -12, 1};
-        [stream start];
-        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
-        uint8_t buffer[128];
-        while (stream.health.packetsSent < 16 && deadline.timeIntervalSinceNow > 0) {
-            (void)recv(pair[1], buffer, sizeof(buffer), MSG_DONTWAIT);
-            usleep(2000);
-        }
-        [stream pause];
+        StreamPackets(stream, pair[1]);
         HAMediaHealth h = stream.health;
         assert(h.available && h.packetsSent >= 16 && h.blockedWrites >= 1 && h.writeFailures == 1 && h.droppedFrames == 0);
         assert(h.queuedMs >= 2 && h.queuedMs <= 6);
+        assert(fabs(encoder.lastPeak - 0.02512) < 0.0005);
+        assert(stream.playbackGain == 1);
+        stream.playbackGain = 0.5;
+        StreamPackets(stream, pair[1]);
+        assert(fabs(encoder.lastPeak - 0.01256) < 0.0005);
+        stream.playbackGain = 0;
+        StreamPackets(stream, pair[1]);
+        assert(encoder.lastPeak == 0);
+        stream.playbackGain = 1;
+        StreamPackets(stream, pair[1]);
         assert(fabs(encoder.lastPeak - 0.02512) < 0.0005);
         NSUInteger reads = capture.availabilityReads;
         capture.simulatedDrops = 48;

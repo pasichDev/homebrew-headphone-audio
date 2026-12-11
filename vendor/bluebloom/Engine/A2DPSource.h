@@ -93,6 +93,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, readonly) double recentKbps;
 // Media controls apply to the current streamer and survive reconfiguration.
 @property (nonatomic) HAEQBand equalizerBand;
+@property (nonatomic) double playbackGain;
 @property (nonatomic) BOOL videoMode;
 @property (nonatomic, readonly) HAMediaHealth health;
 @property (nonatomic, readonly) BOOL hasMediaHealth;
@@ -124,6 +125,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
 @property (nonatomic, copy, nullable) void (^remoteOperationHandler)(uint8_t operation);
 // Set headphone volume 0–127 via AVRCP; returns NO when there is no AVRCP channel
 - (BOOL)setRemoteVolume:(int)volume;
+// On a queued request reports the level confirmed by the peer, or -1 on failure.
+- (BOOL)setRemoteVolume:(int)volume completion:(nullable void (^)(int confirmedVolume))completion;
 - (void)start;
 - (void)stopWithReason:(NSString *)reason exitCode:(int)exitCode;
 @end

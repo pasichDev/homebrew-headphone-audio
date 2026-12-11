@@ -16,6 +16,8 @@ Automatic quality is the entry point for any compatible Classic Bluetooth pair. 
 - [x] Run local encoding checks for both builds, lint the two-profile macOS workflow, audit the candidate formula and run the installed release's Homebrew test.
 - [x] Check the stereo EQ with generated PCM. Verify flat bypass, gain response, headroom and channel independence. Verify the capture trim thresholds for both playback modes.
 - [x] Exercise the media streamer over a local socket. Check the samples seen by its encoder, socket retries, write errors, discarded-frame counts and the reported capture queue.
+- [x] Read the left, right and case levels on a connected Liberty 5. Test missing components, fragmented replies, device switching and cache expiry with recorded or synthetic data.
+- [x] Exercise the panel volume path with simulated peers and inspect samples at the encoder for unity gain, attenuation and digital mute.
 - [ ] Use the macOS workflow result for the exact development revision when reviewing installation and regression tests.
 
 ## Development features and acceptance
@@ -25,6 +27,7 @@ Automatic quality is the entry point for any compatible Classic Bluetooth pair. 
 | P0 | Automatic or preferred codec, discovered sample rates and channel modes | Connect real LDAC, aptX HD, aptX and AAC/SBC-only pairs. Compare their advertised modes with the negotiated stream. Exercise an unavailable preference and native fallback. |
 | P0 | LDAC adaptive and fixed quality targets | Try each tier at 48 kHz and, where supported, at 44.1 and 96 kHz. Compare the fixed target with the measured transport bitrate and listen for gaps. |
 | P0 | Connection health and automatic reconnect | Compare queue, sender write errors and dropped frames with an audible gap. Repeat the case and sleep cycles below while a second audio output is available. |
+| P0 | Volume across brands | Try an absolute-volume pair, a pair without absolute volume and a macOS-managed AAC/SBC pair. Check the panel, physical buttons, mute and call recovery at a low listening level. |
 | P1 | Device profiles | Alternate two pairs, give each a different codec, EQ and playback mode, then relaunch. Each pair should recover its own settings. |
 | P1 | Launch at login and release checks | Verify the permission prompt and launch after logging back in with both Homebrew and local builds. Check update reporting offline and against a published newer tag. |
 | P1 | Music and Video modes, sender queue and optional headset delay report | Use a video with a synchronized flash and click. Record audible sync and any externally measured delay separately from the two estimates. |

@@ -91,3 +91,9 @@
 "A headphone setting change is already in progress." = "A headphone setting change is already in progress.";
 "Liberty 5 did not confirm the noise control change." = "Liberty 5 did not confirm the noise control change.";
 "Could not send command %02x-%02x (0x%08x)." = "Could not send command %02x-%02x (0x%08x).";
+"Left" = "Left";
+"Right" = "Right";
+"Case" = "Case";
+"Battery" = "Battery";
+"%@, charging" = "%@, charging";
+"Playback volume" = "Playback volume";

@@ -78,7 +78,9 @@ static const int kCapabilityAttempts = 3;
         socket.packetHandler = ^(NSData *data) { [weakSelf received:data]; };
         socket.closedHandler = ^{
             typeof(self) strongSelf = weakSelf;
-            if (strongSelf && strongSelf->_closedHandler) strongSelf->_closedHandler();
+            if (!strongSelf) return;
+            [strongSelf close];
+            if (strongSelf->_closedHandler) strongSelf->_closedHandler();
         };
     }
     return self;
@@ -301,15 +303,38 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
 }
 
 - (void)setAbsoluteVolume:(int)volume {
-    if (!_absoluteVolumeSupported) return;
+    [self setAbsoluteVolume:volume completion:nil];
+}
+
+- (void)setAbsoluteVolume:(int)volume completion:(void (^)(int))completion {
+    if (!_absoluteVolumeSupported || _closed || _pending.count >= 16) {
+        if (completion) completion(-1);
+        return;
+    }
     uint8_t value = (uint8_t)MAX(0, MIN(127, volume));
-    [self sendVendor:kCtypeControl pdu:kPduSetAbsoluteVolume params:&value length:1 reply:^(uint8_t ctype, const uint8_t *params, size_t length) {
-        if (ctype != kCtypeAccepted) [self log:[NSString stringWithFormat:@"AVRCP: set volume rejected (response 0x%X)", ctype]];
-    }];
+    __weak AvrcpController *weakSelf = self;
+    __block BOOL finished = NO;
+    VendorReply reply = ^(uint8_t ctype, const uint8_t *params, size_t length) {
+        if (finished || ctype == kCtypeInterim) return;
+        finished = YES;
+        int confirmed = ctype == kCtypeAccepted && length == 1 && params[0] <= 127 ? params[0] : -1;
+        if (confirmed < 0) [weakSelf log:[NSString stringWithFormat:@"AVRCP: set volume failed (response 0x%X)", ctype]];
+        if (completion) completion(confirmed);
+    };
+    uint8_t label = [self sendVendor:kCtypeControl pdu:kPduSetAbsoluteVolume params:&value length:1 reply:reply];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kCapabilityRetrySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (finished) return;
+        finished = YES;
+        AvrcpController *controller = weakSelf;
+        if (controller && controller->_pending[@(label)] == reply) [controller->_pending removeObjectForKey:@(label)];
+        if (completion) completion(-1);
+    });
 }
 
 - (void)close {
     _closed = YES;
+    [_pending removeAllObjects];
+    _socket.packetHandler = nil;
     _socket.closedHandler = nil;
     [_socket close];
 }

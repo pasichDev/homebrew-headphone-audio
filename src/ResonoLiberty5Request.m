@@ -26,14 +26,36 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     return sum;
 }
 
+// Liberty 5 reports ten levels, encoded from 0 to 9. A missing component reports 0xff.
+static NSNumber *BatteryPercent(uint8_t level) {
+    return level < 10 ? @((level + 1) * 10) : nil;
+}
+
+@implementation ResonoBatterySnapshot
+- (instancetype)initWithStateBytes:(const uint8_t *)bytes {
+    if ((self = [super init])) {
+        _leftPercent = BatteryPercent(bytes[2]);
+        _rightPercent = BatteryPercent(bytes[3]);
+        _casePercent = BatteryPercent(bytes[37]);
+        _leftCharging = _leftPercent != nil && bytes[4] == 1;
+        _rightCharging = _rightPercent != nil && bytes[5] == 1;
+    }
+    return self;
+}
+@end
+
+typedef NS_ENUM(NSUInteger, LibertyOperation) { LibertyReadBattery, LibertyEnableLDAC, LibertySetAmbientMode };
+typedef void (^LibertyCompletion)(ResonoBatterySnapshot *, NSString *);
+
 @implementation ResonoLiberty5Request {
     IOBluetoothDevice *_device;
     IOBluetoothRFCOMMChannel *_channel;
     NSMutableData *_incoming;
-    void (^_completion)(NSString *);
-    NSInteger _ambientMode; // -1 denotes the LDAC request.
+    LibertyCompletion _completion;
+    LibertyOperation _operation;
+    NSInteger _ambientMode;
     NSUInteger _generation;
-    BOOL _sentSetting, _requestedConfirmation;
+    BOOL _sentSetting, _requestedConfirmation, _openingChannel;
 }
 
 - (instancetype)initWithDevice:(IOBluetoothDevice *)device {
@@ -44,18 +66,33 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     return self;
 }
 
-- (void)finish:(NSString *)error {
+- (void)finishWithBattery:(ResonoBatterySnapshot *)snapshot error:(NSString *)error {
     if (!_completion) return;
-    void (^completion)(NSString *) = _completion;
+    LibertyCompletion completion = _completion;
     _completion = nil;
+    _openingChannel = NO;
     [_channel setDelegate:nil];
     [_channel closeChannel];
     _channel = nil;
-    completion(error);
+    completion(snapshot, error);
+}
+
+- (void)finish:(NSString *)error {
+    [self finishWithBattery:nil error:error];
+}
+
+- (void)cancel {
+    [self finish:[NSError errorWithDomain:NSCocoaErrorDomain code:NSUserCancelledError userInfo:nil].localizedDescription];
+}
+
+- (void)readBattery:(LibertyCompletion)completion {
+    [self start:LibertyReadBattery ambientMode:0 completion:completion];
 }
 
 - (void)enableLDAC:(void (^)(NSString *))completion {
-    [self startWithMode:-1 completion:completion];
+    [self start:LibertyEnableLDAC ambientMode:0 completion:^(ResonoBatterySnapshot *snapshot, NSString *error) {
+        completion(error);
+    }];
 }
 
 - (void)setAmbientMode:(NSInteger)mode completion:(void (^)(NSString *))completion {
@@ -63,14 +100,17 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
         completion(NSLocalizedString(@"Unrecognized Liberty 5 response. Use the soundcore app.", nil));
         return;
     }
-    [self startWithMode:mode completion:completion];
+    [self start:LibertySetAmbientMode ambientMode:mode completion:^(ResonoBatterySnapshot *snapshot, NSString *error) {
+        completion(error);
+    }];
 }
 
-- (void)startWithMode:(NSInteger)mode completion:(void (^)(NSString *))completion {
+- (void)start:(LibertyOperation)operation ambientMode:(NSInteger)mode completion:(LibertyCompletion)completion {
     if (_completion) {
-        completion(NSLocalizedString(@"A headphone setting change is already in progress.", nil));
+        completion(nil, NSLocalizedString(@"A headphone setting change is already in progress.", nil));
         return;
     }
+    _operation = operation;
     _ambientMode = mode;
     _completion = [completion copy];
     _sentSetting = NO;
@@ -86,7 +126,7 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 }
 
 - (void)timedOut {
-    if (_sentSetting && _ambientMode >= 0) {
+    if (_sentSetting && _operation == LibertySetAmbientMode) {
         [self finish:NSLocalizedString(@"Liberty 5 did not confirm the noise control change.", nil)];
     } else {
         // Enabling LDAC can reboot the headphones before they acknowledge the write.
@@ -99,22 +139,41 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
         [self finish:NSLocalizedString(@"Connect Liberty 5 to your Mac.", nil)];
         return;
     }
+    // Scheduled reads use the paired device's cached service record.
+    if (_operation == LibertyReadBattery) { [self openChannel]; return; }
     IOReturn status = [_device performSDPQuery:self];
     if (status != kIOReturnSuccess) [self openChannel];
 }
 
 - (void)sdpQueryComplete:(IOBluetoothDevice *)device status:(IOReturn)status {
-    if (_completion && device == _device) [self openChannel];
+    if (_completion && _operation != LibertyReadBattery && device == _device && !_channel && !_openingChannel) [self openChannel];
+}
+
+- (void)closeUnusedChannel:(IOBluetoothRFCOMMChannel *)channel {
+    id delegate = channel.delegate;
+    if (delegate == self || (!delegate && channel.isOpen)) {
+        [channel setDelegate:nil];
+        [channel closeChannel];
+    }
 }
 
 - (void)openChannel {
     BluetoothRFCOMMChannelID channelID = ControlChannel(_device);
     if (!channelID) { [self finish:NSLocalizedString(@"The A3957 control service is unavailable.", nil)]; return; }
     IOBluetoothRFCOMMChannel *channel = nil;
+    NSUInteger generation = _generation;
+    _openingChannel = YES;
     IOReturn status = [_device openRFCOMMChannelAsync:&channel withChannelID:channelID delegate:self];
-    if (status != kIOReturnSuccess) {
+    if (!_completion || generation != _generation) {
+        if (channel != _channel) [self closeUnusedChannel:channel];
+        return;
+    }
+    _openingChannel = NO;
+    if (status == kIOReturnSuccess) {
+        _channel = channel;
+    } else {
         [self finish:[NSString stringWithFormat:NSLocalizedString(@"The Mac could not open the control channel (0x%08x).", nil),status]];
-    } else if (_completion) _channel = channel;
+    }
 }
 
 - (IOReturn)sendFrame:(NSData *)frame {
@@ -142,14 +201,20 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 - (void)handleGroup:(uint8_t)group command:(uint8_t)command body:(NSData *)body {
     const uint8_t *bytes = body.bytes;
     if (group == 1 && command == 1) {
-        // Both layouts captured by OpenSCQ30 and Kyomei have 154 body bytes.
-        // Byte 126 follows the seven sound-mode fields and precedes the device flags.
-        if (body.length != 154 || memcmp(bytes + 16, "3957", 4) || bytes[126] != 0x33 ||
-            bytes[119] > 2 || bytes[129] > 1) {
+        // The A3957 battery fields precede the settings block. Its opaque bytes
+        // can change independently of the battery layout (byte 126 can be 0x32 or 0x33).
+        BOOL recognized = body.length == 154 && !memcmp(bytes + 16, "3957", 4);
+        if (_operation != LibertyReadBattery && recognized)
+            recognized = bytes[126] == 0x33 && bytes[119] <= 2 && bytes[129] <= 1;
+        if (!recognized) {
             [self finish:NSLocalizedString(@"Unrecognized Liberty 5 response. Use the soundcore app.", nil)];
             return;
         }
-        if (_ambientMode < 0) {
+        if (_operation == LibertyReadBattery) {
+            [self finishWithBattery:[[ResonoBatterySnapshot alloc] initWithStateBytes:bytes] error:nil];
+            return;
+        }
+        if (_operation == LibertyEnableLDAC) {
             if (bytes[129]) { [self finish:nil]; return; }
             if (_sentSetting) return;
             _sentSetting = YES;
@@ -172,16 +237,20 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
                 if (request && request->_generation == generation) [request readAmbientConfirmation];
             });
         }
-    } else if (_sentSetting && _ambientMode >= 0 && group == 6) {
+    } else if (_sentSetting && _operation == LibertySetAmbientMode && group == 6) {
         if (command == 1 && body.length == 7 && bytes[0] == _ambientMode) [self finish:nil];
         else if (command == 0x81) [self readAmbientConfirmation];
-    } else if (_sentSetting && _ambientMode < 0 && group == 1 && (command == 0xff || command == 0x7f)) {
+    } else if (_sentSetting && _operation == LibertyEnableLDAC && group == 1 && (command == 0xff || command == 0x7f)) {
         [self finish:nil];
     }
 }
 
 - (void)rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel *)channel status:(IOReturn)status {
-    if (!_completion) return;
+    if (!_completion || (channel != _channel && !(_openingChannel && !_channel && channel.delegate == self))) {
+        // The open can finish after cancellation or after a new request has started.
+        [self closeUnusedChannel:channel];
+        return;
+    }
     if (status != kIOReturnSuccess) {
         [self finish:[NSString stringWithFormat:NSLocalizedString(@"Soundcore control channel unavailable (0x%08x).", nil),status]];
         return;
@@ -216,6 +285,6 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 
 - (void)rfcommChannelClosed:(IOBluetoothRFCOMMChannel *)channel {
     if (channel != _channel) return;
-    [self finish:_sentSetting && _ambientMode < 0 ? nil : NSLocalizedString(@"The headphones closed the control channel.", nil)];
+    [self finish:_sentSetting && _operation == LibertyEnableLDAC ? nil : NSLocalizedString(@"The headphones closed the control channel.", nil)];
 }
 @end

@@ -142,12 +142,16 @@ int main(void) {
         [first rememberCodec:CodecIDAAC maximumKbps:256];
         [first rememberCodec:CodecIDAAC maximumKbps:NAN];
         first.videoMode = YES;
+        assert(first.playbackGain == 1);
+        first.playbackGain = 0;
+        first.playbackGain = NAN;
         first.equalizerBand = (HAEQBand){120, 3, 0.7};
 
         ResonoPlaybackSettings *restored = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"AA-BB-CC-DD-EE-01"];
         assert([restored.options.preferredCodec isEqual:CodecIDAAC]);
         assert([restored.options.maxKbps[CodecIDAAC] isEqual:@256]);
         assert(restored.videoMode && restored.equalizerBand.gainDB == 3);
+        assert(restored.playbackGain == 0 && other.playbackGain == 1);
         assert([restored.capabilityLines isEqual:first.capabilityLines]);
         assert(!other.options.preferredCodec && !other.options.maxKbps.count);
         assert(!other.videoMode && other.equalizerBand.gainDB == 0 && ![other selectCodec:CodecIDAAC]);

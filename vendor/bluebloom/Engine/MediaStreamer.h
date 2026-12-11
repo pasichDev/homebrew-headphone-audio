@@ -22,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Bitrate actually written into the media channel over the last second (kbps, including RTP headers); readable from any thread
 @property (nonatomic, readonly) double recentKbps;
 @property (nonatomic) HAEQBand equalizerBand;
+@property (nonatomic) double playbackGain;
 @property (nonatomic) BOOL videoMode;
 @property (nonatomic, readonly) HAMediaHealth health;
 @property (nonatomic, readonly) id<A2DPEncoder> encoder;
