@@ -10,7 +10,9 @@ class HeadphoneAudio < Formula
 
   depends_on "cmake" => :build
   depends_on :macos
-  depends_on macos: :sonoma
+  on_macos do
+    depends_on macos: :sonoma
+  end
 
   resource "extended-codecs" do
     url "https://github.com/jonathanlu98/bluebloom.git",
@@ -37,6 +39,7 @@ class HeadphoneAudio < Formula
       fi
       exec "#{opt_prefix}/HeadphoneAudio.app/Contents/MacOS/HeadphoneAudio" "$@"
     SH
+    chmod 0755, bin/"headphone-audio"
   end
 
   test do
