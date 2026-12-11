@@ -135,6 +135,7 @@ static NSString *StatusText(OSStatus status) {
         [self stop];
         return nil;
     }
+    _ownsDevice = YES;
     // Observed: the tap reports a nominal 48000, but data arrives on the clock of the aggregate device (i.e. the default output device); with the speakers at 44100 it really is 44100.
     // Use the aggregate device's actual sample rate; otherwise the rate configured on the headphones is too high and their buffer keeps underrunning, causing dropouts
     AudioObjectPropertyAddress rateAddress = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -148,7 +149,6 @@ static NSString *StatusText(OSStatus status) {
     }
     _tapNominalRate = _format.mSampleRate;
     _format.mSampleRate = deviceRate;
-    _ownsDevice = YES;
     _sourceName = [NSString stringWithFormat:@"system audio tap (nominal %.0f Hz, actual output device clock used)", _tapNominalRate];
 
     _capacity = (size_t)(_format.mSampleRate * kRingSeconds);

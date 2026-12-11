@@ -3,8 +3,8 @@ class HeadphoneAudio < Formula
   homepage "https://github.com/pasichDev/homebrew-headphone-audio"
   url "https://github.com/pasichDev/homebrew-headphone-audio.git",
       tag: "v0.2.1", revision: "3c400ad628d99cceac07efd8bb491b5628b1e6ac"
-  version "0.2.1"
-  license all_of: ["MIT", "Apache-2.0"]
+  # libfreeaptx is included only when building with extended codecs.
+  license all_of: ["MIT", "Apache-2.0", "LGPL-2.1-or-later"]
 
   option "with-extended-codecs", "Build LDAC, aptX HD and aptX from upstream sources"
 
@@ -28,8 +28,8 @@ class HeadphoneAudio < Formula
         cp_r ["third_party/libldac", "third_party/libfreeaptx"], destination
       end
     end
-    system "cmake", "-S", ".", "-B", "build", *std_cmake_args,
-                    "-DHEADPHONE_EXTENDED_CODECS=#{extended ? "ON" : "OFF"}"
+    codecs = extended ? "ON" : "OFF"
+    system "cmake", "-S", ".", "-B", "build", *std_cmake_args, "-DHEADPHONE_EXTENDED_CODECS=#{codecs}"
     system "cmake", "--build", "build"
     prefix.install "build/HeadphoneAudio.app"
     (bin/"headphone-audio").write <<~SH

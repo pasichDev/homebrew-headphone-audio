@@ -1,0 +1,227 @@
+diff --git a/Engine/A2DPSource.h b/Engine/A2DPSource.h
+index 39556a0..e7d322c 100644
+--- a/Engine/A2DPSource.h
++++ b/Engine/A2DPSource.h
+@@ -59,6 +59,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device);
+ - (instancetype)initWithDevice:(IOBluetoothDevice *)device mode:(SourceMode)mode rate:(double)rate file:(nullable NSString *)file
+                        seconds:(double)seconds systemAudio:(BOOL)systemAudio;
+ @property (nonatomic) BOOL useVirtualDevice;
++// Local integration: hand a previously connected headset back to macOS on stop.
++@property (nonatomic) BOOL returnToSystemOnStop;
+ // Codec options; while streaming use updateOptions: instead
+ @property (nonatomic, copy) CodecOptions *options;
+ // YES: don't ask bluetoothd to connect, wait until the link comes up by itself (the headphones power on and connect to this Mac,
+diff --git a/Engine/A2DPSource.m b/Engine/A2DPSource.m
+index 5ac9995..7cf9ba8 100644
+--- a/Engine/A2DPSource.m
++++ b/Engine/A2DPSource.m
+@@ -372,18 +372,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+     _audioGuard = [[HeadsetAudioGuard alloc] initWithAddress:_device.addressString];
+     _audioGuard.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
+     [_audioGuard start];
+-    if (_useSystemAudio || _useVirtualDevice) {
+-        // Build the capture source first to get its sample rate, so codec selection can match it and avoid resampling
++    if (_useSystemAudio && !_useVirtualDevice) {
++        // Tap creation may wait for the first system privacy prompt. Keep AppKit
++        // and cancellation on the main queue, then transfer ownership there.
++        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++            NSString *error = nil;
++            SystemAudioSource *capture = [[SystemAudioSource alloc] initWithError:&error];
++            dispatch_async(dispatch_get_main_queue(), ^{
++                if (self->_stopping) { [capture stop]; return; }
++                if (!capture) { [self stopWithReason:error exitCode:7]; return; }
++                self->_systemAudio = capture;
++                [self openBluetoothSessions];
++            });
++        });
++        return;
++    }
++    if (_useVirtualDevice) {
+         NSString *error = nil;
+-        _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:0 error:&error]
+-                                         : [[SystemAudioSource alloc] initWithError:&error];
+-        if (!_systemAudio) {
+-            [self stopWithReason:error exitCode:7];
+-            return;
+-        }
++        _systemAudio = [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:0 error:&error];
++        if (!_systemAudio) { [self stopWithReason:error exitCode:7]; return; }
++    }
++    [self openBluetoothSessions];
++}
++
++- (void)openBluetoothSessions {
++    if (_systemAudio) {
+         BBLog(@"System audio source: %@", _systemAudio.formatDescription);
+         [self watchSampleRate];
+     }
++    [self reportStatus:LinkStatusConnecting];
+     __weak typeof(self) weakSelf = self;
+     void (^watchSession)(ClassicSession *, BOOL) = ^(ClassicSession *session, BOOL critical) {
+         NSString *label = session.label;
+@@ -2331,6 +2348,7 @@ static const double kQuietPollInterval = 0.02;
+     if (_stopping) return;
+     _stopping = YES;
+     _exitCode = exitCode;
++    if (_returnToSystemOnStop && _wasConnected && !_endedByPeer && _uuid && _raceSessions.count) _handToSystem = YES;
+     BOOL normal = exitCode == 0 || exitCode == 130 || exitCode == SourceExitHandedToSystem || exitCode == SourceExitRetryNow;
+     BBLog(@"%@: %@", normal ? @"Ended" : @"Failed", reason);
+     if (_raceTimer) {
+diff --git a/Engine/CodecLDAC.m b/Engine/CodecLDAC.m
+index c733bda..64c260e 100644
+--- a/Engine/CodecLDAC.m
++++ b/Engine/CodecLDAC.m
+@@ -45,11 +45,11 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
+     NSString *_abrError;  // ldac_a2dp_tick_abr failure, reported by the next encode (the tick has no error path of its own)
+ }
+ 
+-- (instancetype)initWithRate:(double)rate quality:(NSInteger)quality outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey
++- (instancetype)initWithRate:(double)rate channel:(uint8_t)channel quality:(NSInteger)quality outMTU:(uint16_t)outMTU guardKey:(NSString *)guardKey
+                        error:(NSString **)error {
+     if ((self = [super init])) {
+         char message[200] = {0};
+-        _ldac = ldac_a2dp_open((int)rate, kLdacChannelStereo, (int)quality, outMTU - kRTPHeaderBytes, message, sizeof message);
++        _ldac = ldac_a2dp_open((int)rate, channel, (int)quality, outMTU - kRTPHeaderBytes, message, sizeof message);
+         if (!_ldac) {
+             if (error) *error = [NSString stringWithFormat:@"Failed to open LDAC encoder: %s", message];
+             return nil;
+@@ -189,7 +189,7 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
+ - (NSInteger)defaultPresetID { return kLdacQualityAdaptive; }
+ 
+ - (NSData *)fullCapabilityElement {
+-    static const uint8_t element[] = { 0x00, 0xFF, 0x2D, 0x01, 0x00, 0x00, 0xAA, 0x00, 0x3C, 0x07 };
++    static const uint8_t element[] = { 0x00, 0xFF, 0x2D, 0x01, 0x00, 0x00, 0xAA, 0x00, 0x3C, kLdacChannelStereo | kLdacChannelDual };
+     return [NSData dataWithBytes:element length:sizeof(element)];
+ }
+ 
+@@ -198,8 +198,9 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
+ }
+ 
+ - (NSArray<NSNumber *> *)sampleRatesInCapability:(NSData *)element {
++    if (![self matchesElement:element]) return @[];
+     const uint8_t *bytes = element.bytes;
+-    if (!(bytes[kLdacChannelByte] & kLdacChannelStereo)) return @[];
++    if (!(bytes[kLdacChannelByte] & (kLdacChannelStereo | kLdacChannelDual))) return @[];
+     NSMutableArray *rates = [NSMutableArray array];
+     for (size_t i = 0; i < sizeof(kLdacRates) / sizeof(kLdacRates[0]); i++) {
+         if (bytes[kLdacFreqByte] & kLdacRates[i].bit) [rates addObject:@(kLdacRates[i].rate)];
+@@ -212,17 +213,20 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
+     for (size_t i = 0; i < sizeof(kLdacRates) / sizeof(kLdacRates[0]); i++) {
+         if (kLdacRates[i].rate == rate) bit = kLdacRates[i].bit;
+     }
++    if (![self matchesElement:element]) return nil;
+     const uint8_t *capability = element.bytes;
+-    if (!bit || !(capability[kLdacFreqByte] & bit) || !(capability[kLdacChannelByte] & kLdacChannelStereo)) return nil;
++    uint8_t channels = capability[kLdacChannelByte];
++    uint8_t mode = channels & kLdacChannelStereo ? kLdacChannelStereo : channels & kLdacChannelDual;
++    if (!bit || !(capability[kLdacFreqByte] & bit) || !mode) return nil;
+     NSMutableData *config = [NSMutableData dataWithBytes:element.bytes length:2 + kLdacInfoSize];
+     uint8_t *bytes = config.mutableBytes;
+     bytes[0] = kMediaAudio << 4;
+     bytes[kLdacFreqByte] = bit;
+-    bytes[kLdacChannelByte] = kLdacChannelStereo;
++    bytes[kLdacChannelByte] = mode;
+     CodecPreset *preset = [self presetForOptions:options];
+     double kbps = [preset kbpsAtSampleRate:rate];
+     NSString *quality = preset.adaptive ? @"adaptive bitrate" : [NSString stringWithFormat:@"%.0f kbps", kbps];
+-    NSString *summary = [NSString stringWithFormat:@"LDAC %g kHz/24-bit stereo, %@", rate / 1000, quality];
++    NSString *summary = [NSString stringWithFormat:@"LDAC %g kHz/24-bit %@, %@", rate / 1000, mode == kLdacChannelStereo ? @"stereo" : @"dual channel", quality];
+     return [[CodecConfiguration alloc] initWithCodec:self.identifier element:config sampleRate:rate bitsPerSample:24
+                                          nominalKbps:kbps summary:summary parameters:@{ @"quality": @(preset.identifier) }];
+ }
+@@ -239,7 +243,8 @@ static os_unfair_lock gAbrGuardLock = OS_UNFAIR_LOCK_INIT;
+         return nil;
+     }
+     NSInteger quality = [configuration.parameters[@"quality"] integerValue];
+-    return [[LDACEncoder alloc] initWithRate:configuration.sampleRate quality:quality outMTU:outMTU
++    const uint8_t *element = configuration.element.bytes;
++    return [[LDACEncoder alloc] initWithRate:configuration.sampleRate channel:element[kLdacChannelByte] quality:quality outMTU:outMTU
+                                     guardKey:A2DPGuardKey(self.identifier, options) error:error];
+ }
+ 
+diff --git a/Engine/SystemAudio.m b/Engine/SystemAudio.m
+index b8375d6..38e7a91 100644
+--- a/Engine/SystemAudio.m
++++ b/Engine/SystemAudio.m
+@@ -135,6 +135,7 @@ static NSString *StatusText(OSStatus status) {
+         [self stop];
+         return nil;
+     }
++    _ownsDevice = YES;
+     // Observed: the tap reports a nominal 48000, but data arrives on the clock of the aggregate device (i.e. the default output device); with the speakers at 44100 it really is 44100.
+     // Use the aggregate device's actual sample rate; otherwise the rate configured on the headphones is too high and their buffer keeps underrunning, causing dropouts
+     AudioObjectPropertyAddress rateAddress = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+@@ -148,7 +149,6 @@ static NSString *StatusText(OSStatus status) {
+     }
+     _tapNominalRate = _format.mSampleRate;
+     _format.mSampleRate = deviceRate;
+-    _ownsDevice = YES;
+     _sourceName = [NSString stringWithFormat:@"system audio tap (nominal %.0f Hz, actual output device clock used)", _tapNominalRate];
+ 
+     _capacity = (size_t)(_format.mSampleRate * kRingSeconds);
+diff --git a/Engine/VirtualDeviceKeepAlive.h b/Engine/VirtualDeviceKeepAlive.h
+index 6c83b9e..664f289 100644
+--- a/Engine/VirtualDeviceKeepAlive.h
++++ b/Engine/VirtualDeviceKeepAlive.h
+@@ -8,6 +8,7 @@
+ NS_ASSUME_NONNULL_BEGIN
+ 
+ @interface VirtualDeviceKeepAlive : NSObject
+++ (BOOL)forwardPlaybackButton:(uint8_t)operation;
+ 
+ // Beats now and then every kBBClientAliveInterval seconds; calling it again does nothing
+ + (void)start;
+diff --git a/Engine/VirtualDeviceKeepAlive.m b/Engine/VirtualDeviceKeepAlive.m
+index 3487e10..9e97df5 100644
+--- a/Engine/VirtualDeviceKeepAlive.m
++++ b/Engine/VirtualDeviceKeepAlive.m
+@@ -1,4 +1,5 @@
+ #import "VirtualDeviceKeepAlive.h"
++#import "AvrcpController.h"
+ #import "BBLog.h"
+ #import <CoreAudio/CoreAudio.h>
+ #include <dlfcn.h>
+@@ -82,14 +83,14 @@ static UInt32 FetchFrames(AudioObjectID device, int64_t *cursor, BOOL *sound) {
+ 
+ // MediaRemote is a private framework; MRMediaRemoteSendCommand and kMRPause = 1 as in the app's MediaKeys
+ // (App/Sources/Services/Services.swift). The command goes to the Now Playing app, and does nothing when it is not playing
+-static BOOL SendPause(void) {
++static BOOL SendMediaCommand(uint32_t command) {
+     static bool (*send)(uint32_t, CFDictionaryRef);
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{
+         void *handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+         if (handle) send = (bool (*)(uint32_t, CFDictionaryRef))dlsym(handle, "MRMediaRemoteSendCommand");
+     });
+-    return send && send(1, NULL);
++    return send && send(command, NULL);
+ }
+ 
+ // The command-line tool ends with exit(); pause what it played and say goodbye then too (the app calls stop itself before quitting)
+@@ -101,6 +102,17 @@ static void BeatGoneAtExit(void) {
+ 
+ @implementation VirtualDeviceKeepAlive
+ 
+++ (BOOL)forwardPlaybackButton:(uint8_t)operation {
++    switch (operation) {
++        case AvrcpOperationPlay: return SendMediaCommand(0);
++        case AvrcpOperationPause: return SendMediaCommand(1);
++        case AvrcpOperationStop: return SendMediaCommand(3);
++        case AvrcpOperationForward: return SendMediaCommand(4);
++        case AvrcpOperationBackward: return SendMediaCommand(5);
++        default: return NO;
++    }
++}
++
+ + (void)start {
+     @synchronized (self) {
+         if (gTimer) return;
+@@ -166,7 +178,7 @@ static void BeatGoneAtExit(void) {
+     BOOL sound = NO;
+     FetchFrames(device, &cursor, &sound);
+     if (!sound) return NO;
+-    BOOL sent = SendPause();
++    BOOL sent = SendMediaCommand(1);
+     CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+     BOOL silent = NO;
+     while (!silent && CFAbsoluteTimeGetCurrent() - start < kPauseWaitSeconds) {

@@ -1,6 +1,6 @@
 # Headphone Audio
 
-Play music from your Mac through Bluetooth headphones and see which codec the headphones actually negotiated. One menu bar button starts a music session and gives you a way back to the macOS audio route. The native panel is currently in Ukrainian.
+Play music from your Mac through Bluetooth headphones and see which codec the headphones actually negotiated. One menu bar button starts a music session and gives you a way back to the macOS audio route. The development build follows your macOS language choice for English or Ukrainian. [Українська інструкція](README.uk.md)
 
 <img src="docs/panel.png" width="352" alt="Headphone Audio panel in Ukrainian showing Liberty 5, LDAC at 48 kHz and a bitrate graph with example data." />
 
@@ -29,7 +29,19 @@ If Homebrew asks you to trust the formula, run `brew trust --formula pasichdev/h
 
 The app remembers the pair after a successful connection. On **soundcore Liberty 5 (A3957)**, the extended build can also enable LDAC on the earbuds. If the earbuds advertise only AAC and SBC, click **Увімкнути LDAC на Liberty 5** (Enable LDAC on Liberty 5). The setting persists on the earbuds. The app checks the advertised codecs after reconnection.
 
-For calls during a music session, use the Mac's built-in mic or a separate input. To use the headset mic, click **Повернути звук macOS** (Return audio to macOS). If the headset mic is already in use, the app waits before starting a music session. Headset playback buttons forward commands to the active Mac player when it supports system media controls.
+To undo the Liberty 5 setting, connect the earbuds to an Android phone, open the soundcore app, select Liberty 5, open **Settings → Sound Mode**, switch away from LDAC and reconnect to the Mac. Returning audio to macOS changes routing for this Mac. The sound mode setting stays on the earbuds.
+
+### Calls in the development build
+
+When another app opens a physical microphone, Headphone Audio hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch.
+
+For virtual-only microphones, or to put macOS in control before joining a meeting, choose **Return audio to macOS**. Choose **Enable automatic quality** after the meeting to re-enable automatic music mode. Headset playback buttons forward commands to the active Mac player when it supports system media controls.
+
+### Local diagnostics in the development build
+
+Choose **… → Record diagnostics**, reproduce the issue and choose **Stop diagnostics**. **Show log in Finder** reveals `~/Library/Logs/HeadphoneAudio/session.log`. Each recording replaces the previous one and stops at 2 MiB. Logs can contain Bluetooth addresses, device names and timing. Review the file before sharing it. The app writes text locally and never records microphone samples.
+
+The Homebrew release 0.2.1 has the Ukrainian panel and manual return to macOS for calls. Build this checkout to try the newer call handling, diagnostics and localization.
 
 ## Build and check
 
@@ -41,6 +53,8 @@ cmake --build build --parallel
 build/HeadphoneAudio.app/Contents/MacOS/HeadphoneAudio --check-codecs
 open build/HeadphoneAudio.app
 ```
+
+To run the hardware-independent regression tests, configure with `-DBUILD_TESTING=ON`, build, then run `ctest --test-dir build --output-on-failure`.
 
 For the extended build, the Homebrew formula fetches the optional encoder sources at a pinned revision. The same in-memory test is available after installation as `headphone-audio --check-codecs`. It runs without switching the audio route. Use `--check-codecs --bundled` in a sandbox without access to the macOS AAC encoder.
 

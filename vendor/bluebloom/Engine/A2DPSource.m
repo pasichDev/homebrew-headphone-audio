@@ -372,18 +372,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _audioGuard = [[HeadsetAudioGuard alloc] initWithAddress:_device.addressString];
     _audioGuard.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
     [_audioGuard start];
-    if (_useSystemAudio || _useVirtualDevice) {
-        // Build the capture source first to get its sample rate, so codec selection can match it and avoid resampling
+    if (_useSystemAudio && !_useVirtualDevice) {
+        // Tap creation may wait for the first system privacy prompt. Keep AppKit
+        // and cancellation on the main queue, then transfer ownership there.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *error = nil;
+            SystemAudioSource *capture = [[SystemAudioSource alloc] initWithError:&error];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self->_stopping) { [capture stop]; return; }
+                if (!capture) { [self stopWithReason:error exitCode:7]; return; }
+                self->_systemAudio = capture;
+                [self openBluetoothSessions];
+            });
+        });
+        return;
+    }
+    if (_useVirtualDevice) {
         NSString *error = nil;
-        _systemAudio = _useVirtualDevice ? [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:0 error:&error]
-                                         : [[SystemAudioSource alloc] initWithError:&error];
-        if (!_systemAudio) {
-            [self stopWithReason:error exitCode:7];
-            return;
-        }
+        _systemAudio = [[SystemAudioSource alloc] initWithDeviceUID:VirtualDeviceUID sampleRate:0 error:&error];
+        if (!_systemAudio) { [self stopWithReason:error exitCode:7]; return; }
+    }
+    [self openBluetoothSessions];
+}
+
+- (void)openBluetoothSessions {
+    if (_systemAudio) {
         BBLog(@"System audio source: %@", _systemAudio.formatDescription);
         [self watchSampleRate];
     }
+    [self reportStatus:LinkStatusConnecting];
     __weak typeof(self) weakSelf = self;
     void (^watchSession)(ClassicSession *, BOOL) = ^(ClassicSession *session, BOOL critical) {
         NSString *label = session.label;

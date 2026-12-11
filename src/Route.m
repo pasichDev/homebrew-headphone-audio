@@ -1,5 +1,6 @@
 #import "Route.h"
 #import <IOBluetooth/IOBluetooth.h>
+#include <unistd.h>
 
 static BOOL Read(AudioObjectID object, AudioObjectPropertySelector selector, void *data, UInt32 size) {
     AudioObjectPropertyAddress property = {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -36,23 +37,39 @@ NSString *DeviceName(AudioObjectID device) {
     return StringProperty(device, kAudioObjectPropertyName);
 }
 
-IOBluetoothDevice *PairedOutput(AudioObjectID device) {
-    if (OutputTransport(device) != kAudioDeviceTransportTypeBluetooth) return nil;
-    NSString *uid = [StringProperty(device, kAudioDevicePropertyDeviceUID).uppercaseString
-                     stringByReplacingOccurrencesOfString:@":" withString:@"-"];
-    NSString *name = DeviceName(device);
+static BOOL AddressFromUID(NSString *uid, BluetoothDeviceAddress *address) {
+    NSString *normalized = [uid.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+    return normalized.length >= 17 &&
+        IOBluetoothNSStringToDeviceAddress([normalized substringToIndex:17], address) == kIOReturnSuccess;
+}
+
+BOOL SameHeadsetUID(NSString *first, NSString *second) {
+    if ([first isEqual:second]) return YES;
+    BluetoothDeviceAddress a, b;
+    return AddressFromUID(first, &a) && AddressFromUID(second, &b) && memcmp(&a, &b, sizeof(a)) == 0;
+}
+
+static IOBluetoothDevice *ConnectedPair(NSString *uid, NSString *name, NSArray<IOBluetoothDevice *> *devices) {
+    BluetoothDeviceAddress parsed;
+    BOOL hasAddress = AddressFromUID(uid, &parsed);
     IOBluetoothDevice *byName = nil;
     NSUInteger matches = 0;
-    for (IOBluetoothDevice *paired in [IOBluetoothDevice pairedDevices]) {
+    for (IOBluetoothDevice *paired in devices) {
         if (!paired.isConnected) continue;
-        NSString *address = [paired.addressString.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
-        if (address.length && [uid hasPrefix:address]) return paired;
-        if (name.length && [paired.name isEqualToString:name]) {
+        if (hasAddress) {
+            const BluetoothDeviceAddress *address = paired.getAddress;
+            if (address && memcmp(address, &parsed, sizeof(parsed)) == 0) return paired;
+        } else if (name.length && [paired.name isEqualToString:name]) {
             byName = paired;
             matches++;
         }
     }
     return matches == 1 ? byName : nil;
+}
+
+IOBluetoothDevice *PairedOutput(AudioObjectID device) {
+    if (OutputTransport(device) != kAudioDeviceTransportTypeBluetooth) return nil;
+    return ConnectedPair(OutputUID(device), DeviceName(device), [IOBluetoothDevice pairedDevices]);
 }
 
 NSString *OutputUID(AudioObjectID device) {
@@ -62,7 +79,7 @@ NSString *OutputUID(AudioObjectID device) {
 BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid) {
     if (!uid.length) return NO;
     AudioObjectID current = DefaultDevice(selector);
-    if ([OutputUID(current) isEqual:uid]) return YES;
+    if (SameHeadsetUID(OutputUID(current), uid)) return YES;
     // Leave an explicitly selected external output alone.
     if (current && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn) return NO;
     CFStringRef key = (__bridge CFStringRef)uid;
@@ -73,36 +90,61 @@ BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid) {
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &prop, sizeof(key), &key, &size, &target) != noErr || !target)
         return NO;
     prop.mSelector = selector;
-    return AudioObjectSetPropertyData(kAudioObjectSystemObject, &prop, 0, NULL, size, &target) == noErr;
+    if (AudioObjectSetPropertyData(kAudioObjectSystemObject, &prop, 0, NULL, size, &target) != noErr) return NO;
+    return SameHeadsetUID(OutputUID(DefaultDevice(selector)), uid);
 }
 
 static NSData *Objects(AudioObjectID object, AudioObjectPropertySelector selector, AudioObjectPropertyScope scope) {
     AudioObjectPropertyAddress property = {selector, scope, kAudioObjectPropertyElementMain};
     UInt32 size = 0;
-    if (AudioObjectGetPropertyDataSize(object, &property, 0, NULL, &size) != noErr || !size) return nil;
+    if (AudioObjectGetPropertyDataSize(object, &property, 0, NULL, &size) != noErr) return nil;
+    if (!size) return [NSData data];
     NSMutableData *data = [NSMutableData dataWithLength:size];
     if (AudioObjectGetPropertyData(object, &property, 0, NULL, &size, data.mutableBytes) != noErr) return nil;
     data.length = size;
     return data;
 }
 
-BOOL HeadsetMicInUse(AudioObjectID output) {
-    if (OutputTransport(output) != kAudioDeviceTransportTypeBluetooth) return NO;
-    IOBluetoothDevice *paired = PairedOutput(output);
-    NSString *address = [paired.addressString.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
-    if (!address.length) return NO;
+// The Bluetooth music session can temporarily hide the headset mic. A call may
+// start on the built-in or USB mic before macOS regains the headset profile.
+static BOOL PhysicalInput(AudioObjectID device) {
+    UInt32 transport = OutputTransport(device);
+    if (!transport || transport == kAudioDeviceTransportTypeVirtual ||
+        transport == kAudioDeviceTransportTypeAggregate || transport == kAudioDeviceTransportTypeAutoAggregate) return NO;
+    AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
+                                           kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    return AudioObjectGetPropertyDataSize(device, &streams, 0, NULL, &size) == noErr && size > 0;
+}
+
+MicrophoneActivity OtherMicrophoneActivity(void) {
     NSData *processes = Objects(kAudioObjectSystemObject, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyScopeGlobal);
+    if (!processes) return MicrophoneUnknown;
+    MicrophoneActivity activity = MicrophoneQuiet;
     const AudioObjectID *process = processes.bytes;
     for (NSUInteger i = 0; i < processes.length / sizeof(*process); i++) {
-        UInt32 active = 0;
-        if (!Read(process[i], kAudioProcessPropertyIsRunningInput, &active, sizeof(active)) || !active) continue;
+        UInt32 running = 0;
+        if (!Read(process[i], kAudioProcessPropertyIsRunningInput, &running, sizeof(running))) {
+            activity = MicrophoneUnknown;
+            continue;
+        }
+        if (!running) continue;
+        pid_t pid = 0;
+        if (!Read(process[i], kAudioProcessPropertyPID, &pid, sizeof(pid))) { activity = MicrophoneUnknown; continue; }
+        if (pid == getpid()) continue;
         NSData *inputs = Objects(process[i], kAudioProcessPropertyDevices, kAudioObjectPropertyScopeInput);
-        const AudioObjectID *input = inputs.bytes;
-        for (NSUInteger j = 0; j < inputs.length / sizeof(*input); j++) {
-            if (OutputTransport(input[j]) != kAudioDeviceTransportTypeBluetooth) continue;
-            NSString *uid = [OutputUID(input[j]).uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
-            if ([uid hasPrefix:address] || input[j] == output) return YES;
+        if (!inputs) { activity = MicrophoneUnknown; continue; }
+        const AudioObjectID *devices = inputs.bytes;
+        for (NSUInteger j = 0; j < inputs.length / sizeof(*devices); j++) {
+            if (PhysicalInput(devices[j])) return MicrophoneActive;
+            UInt32 transport = OutputTransport(devices[j]);
+            if (transport != kAudioDeviceTransportTypeAggregate && transport != kAudioDeviceTransportTypeAutoAggregate) continue;
+            NSData *subdevices = Objects(devices[j], kAudioAggregateDevicePropertyActiveSubDeviceList, kAudioObjectPropertyScopeGlobal);
+            if (!subdevices) { activity = MicrophoneUnknown; continue; }
+            const AudioObjectID *parts = subdevices.bytes;
+            for (NSUInteger k = 0; k < subdevices.length / sizeof(*parts); k++)
+                if (PhysicalInput(parts[k])) return MicrophoneActive;
         }
     }
-    return NO;
+    return activity;
 }

@@ -8,6 +8,7 @@
 #import "Liberty5.h"
 #import "CodecCheck.h"
 #import "PlaybackPanel.h"
+#import "Diagnostics.h"
 #import "VirtualDeviceKeepAlive.h"
 #import "AvrcpController.h"
 
@@ -20,16 +21,19 @@
     NSStatusItem *_item;
     NSPopover *_popover;
     PlaybackPanel *_panel;
+    Diagnostics *_diagnostics;
     HABitrateTrace _trace;
     LinkStatus _linkStatus;
     BOOL _sleeping, _resumeWake;
     NSString *_callUID;
     NSTimer *_timer;
+    AudioObjectPropertyListenerBlock _routeListener;
+    NSTimeInterval _callQuietSince;
     A2DPSource *_source;
     OutputVolume *_volume;
     Liberty5Request *_settingRequest;
     NSString *_offerUID, *_settingUID, *_deviceName, *_uid, *_message, *_lastRoute, *_returnUID;
-    NSDate *_settingReady, *_settingDeadline, *_deadline, *_restoreDeadline, *_trialEnd;
+    NSDate *_settingReady, *_settingDeadline, *_pairingDeadline, *_deadline, *_restoreDeadline, *_trialEnd;
     BOOL _routeChanged, _settingAttempted, _stopping, _quitting, _trialStream, _nativeFallback;
     NSDictionary<NSNumber *, NSString *> *_savedRoutes;
     id _activity;
@@ -40,6 +44,13 @@
     _item.button.image = [NSImage imageWithSystemSymbolName:@"headphones" accessibilityDescription:@"Headphone Audio"];
     _item.button.toolTip = @"Headphone Audio";
     _panel = [[PlaybackPanel alloc] initWithTarget:self action:@selector(toggle:)];
+    _diagnostics = [Diagnostics new];
+    __weak App *weakSelf = self;
+    if (!self.trial) {
+        Diagnostics *diagnostics = _diagnostics;
+        BBLogSetSink(^(NSString *line) { [diagnostics writeLine:line]; });
+    }
+    _panel.optionItems = ^{ return [weakSelf diagnosticItems]; };
     _popover = [NSPopover new];
     _popover.behavior = NSPopoverBehaviorTransient;
     _popover.contentViewController = _panel;
@@ -48,49 +59,103 @@
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     [workspace addObserver:self selector:@selector(willSleep:) name:NSWorkspaceWillSleepNotification object:nil];
     [workspace addObserver:self selector:@selector(didWake:) name:NSWorkspaceDidWakeNotification object:nil];
-    _timer = [NSTimer timerWithTimeInterval:0.5 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
-    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+    AudioObjectPropertyAddress route = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+    _routeListener = ^(UInt32 count, const AudioObjectPropertyAddress *properties) { [weakSelf tick:nil]; };
+    if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &route, dispatch_get_main_queue(), _routeListener) != noErr)
+        _routeListener = nil;
     if (self.enableLiberty) [self enableHeadset];
     else if (self.trial) [self start];
     else [self tick:nil];
 }
 
-- (BOOL)automaticForOutput:(NSString *)uid {
-    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
-    return [[prefs stringArrayForKey:@"AutomaticOutputs"] containsObject:uid] ||
-           [uid isEqual:[prefs stringForKey:@"AutomaticOutput"]];
+- (NSArray<NSMenuItem *> *)diagnosticItems {
+    NSMenuItem *record = [[NSMenuItem alloc] initWithTitle:_diagnostics.enabled ? NSLocalizedString(@"Stop diagnostics", nil) : NSLocalizedString(@"Record diagnostics", nil)
+                                                   action:@selector(toggleDiagnostics:) keyEquivalent:@""];
+    record.target = self;
+    if (![NSFileManager.defaultManager fileExistsAtPath:_diagnostics.fileURL.path]) return @[record];
+    NSMenuItem *reveal = [[NSMenuItem alloc] initWithTitle:NSLocalizedString(@"Show log in Finder", nil) action:@selector(revealLog:) keyEquivalent:@""];
+    reveal.target = self;
+    return @[record, reveal];
 }
-
-- (void)rememberOutput:(NSString *)uid enabled:(BOOL)enabled {
-    if (!uid) return;
+- (void)revealLog:(id)sender {
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_diagnostics.fileURL]];
+}
+- (void)toggleDiagnostics:(id)sender {
+    if (_diagnostics.enabled) { [_diagnostics stop]; return; }
+    NSError *error = nil;
+    if (![_diagnostics start:&error]) { [NSApp presentError:error]; return; }
+    BBLog(@"Headphone Audio %@, %@, extended codecs=%d, state=%@",
+          [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"],
+          NSProcessInfo.processInfo.operatingSystemVersionString, HA_EXTENDED_CODECS, _message ?: @"system");
+}
+- (NSMutableOrderedSet<NSString *> *)rememberedOutputs {
     NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     NSMutableOrderedSet *devices = [NSMutableOrderedSet orderedSetWithArray:[prefs stringArrayForKey:@"AutomaticOutputs"] ?: @[]];
-    NSString *previous = [prefs stringForKey:@"AutomaticOutput"];
-    if (previous) [devices addObject:previous];
+    NSString *legacyUID = [prefs stringForKey:@"AutomaticOutput"];
+    if (legacyUID) [devices addObject:legacyUID];
+    return devices;
+}
+- (BOOL)automaticForOutput:(NSString *)uid {
+    for (NSString *saved in [self rememberedOutputs]) if (SameHeadsetUID(saved, uid)) return YES;
+    return NO;
+}
+- (void)rememberOutput:(NSString *)uid enabled:(BOOL)enabled {
+    if (!uid) return;
+    NSMutableOrderedSet *devices = [self rememberedOutputs];
+    for (NSString *saved in devices.array.copy)
+        if (SameHeadsetUID(saved, uid)) [devices removeObject:saved];
     if (enabled) [devices addObject:uid];
-    else [devices removeObject:uid];
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
     [prefs setObject:devices.array forKey:@"AutomaticOutputs"];
     [prefs removeObjectForKey:@"AutomaticOutput"];
 }
 
 - (void)refreshPanel:(BOOL)opening {
     AudioObjectID output = DefaultOutput();
-    NSString *name = _deviceName ?: DeviceName(output) ?: @"Аудіовихід недоступний";
     BOOL bluetooth = OutputTransport(output) == kAudioDeviceTransportTypeBluetooth;
-    NSString *state = _message ?: (bluetooth ? @"Системний звук macOS" : @"Виберіть Bluetooth-навушники в меню «Звук».");
+    BOOL needsOutput = !bluetooth && !_source && !_returnUID && !_settingRequest && !_settingUID;
+    NSString *name = needsOutput ? NSLocalizedString(@"Select your headphones", nil) : (_deviceName ?: DeviceName(output) ?: NSLocalizedString(@"Bluetooth headphones", nil));
+    NSString *state = needsOutput ? NSLocalizedString(@"Connect Bluetooth headphones and select them as the output in Sound Settings.", nil)
+                                  : (_message ?: NSLocalizedString(@"System audio", nil));
     _item.button.toolTip = [NSString stringWithFormat:@"%@ · %@", name, state];
     if (!opening && !_popover.shown) return;
-    NSString *action = _source ? @"Повернути звук macOS" : @"Увімкнути автоматичну якість";
-    if (!_source && [_offerUID isEqual:OutputUID(output)]) action = @"Увімкнути LDAC на Liberty 5";
-    if (_callUID) action = @"Скасувати очікування";
-    BOOL enabled = !_settingRequest && !_settingUID && !_stopping && !_returnUID && (_source || bluetooth);
+    NSString *action = _source ? NSLocalizedString(@"Return audio to macOS", nil) : NSLocalizedString(@"Enable automatic quality", nil);
+    if (!_source && [_offerUID isEqual:OutputUID(output)]) action = NSLocalizedString(@"Enable LDAC on Liberty 5", nil);
+    if (_callUID || _pairingDeadline) action = NSLocalizedString(@"Cancel waiting", nil);
+    if (_returnUID || _stopping) action = NSLocalizedString(@"Returning audio to macOS…", nil);
+    if (needsOutput) action = NSLocalizedString(@"Open Sound Settings", nil);
+    BOOL enabled = !_settingRequest && !_settingUID && !_stopping && !_returnUID;
     BOOL active = _source && !_stopping && _linkStatus == LinkStatusStreaming;
     BOOL paused = _source && !_stopping && _linkStatus == LinkStatusIdle;
     [_panel showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
                   kbps:_source.recentKbps trace:&_trace time:NSProcessInfo.processInfo.systemUptime];
     _popover.contentSize = _panel.preferredContentSize;
 }
-- (void)refresh { [self refreshPanel:NO]; }
+- (void)refresh {
+    [self refreshPanel:NO];
+    if (!_item) return;
+    BOOL busy = _source || _returnUID || _settingUID || _settingRequest || _pairingDeadline || _callUID;
+    NSTimeInterval interval = busy ? 0.5 : (_routeListener ? 0 : 5);
+    if (_timer.timeInterval == interval) return;
+    [_timer invalidate];
+    _timer = nil;
+    if (interval > 0) {
+        _timer = [NSTimer timerWithTimeInterval:interval target:self selector:@selector(tick:) userInfo:nil repeats:YES];
+        _timer.tolerance = interval * 0.15;
+        [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+    }
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [_diagnostics stop];
+    [_timer invalidate];
+    if (_routeListener) {
+        AudioObjectPropertyAddress route = {kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
+                                            kAudioObjectPropertyElementMain};
+        AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &route, dispatch_get_main_queue(), _routeListener);
+    }
+}
 - (void)showPanel:(id)sender {
     if (_popover.shown) { [_popover performClose:sender]; return; }
     [self refreshPanel:YES];
@@ -98,18 +163,22 @@
 }
 - (void)willSleep:(NSNotification *)note {
     _sleeping = YES;
+    _pairingDeadline = nil;
     _resumeWake = !self.trial && !_stopping && _source && [self automaticForOutput:_uid];
-    if (_source) [self stop:@"Mac переходить у режим сну"];
+    if (_source) [self stop:NSLocalizedString(@"Mac is going to sleep", nil)];
 }
 - (void)didWake:(NSNotification *)note {
     _sleeping = NO;
     if (!_source && !_returnUID) { _lastRoute = nil; _resumeWake = NO; }
+    _callQuietSince = 0;
+    [self tick:nil];
 }
 
 - (void)tick:(NSTimer *)timer {
+    if (_sleeping && !_returnUID) return;
     if (_settingUID) {
         if (_settingDeadline.timeIntervalSinceNow <= 0) {
-            _message = @"Підключіть Liberty 5 і повторіть перевірку";
+            _message = NSLocalizedString(@"Reconnect Liberty 5 and try again.", nil);
             _settingUID = nil;
             if (self.trial) { puts("headset_reconnect_timeout"); exit(1); }
         } else if (_settingReady.timeIntervalSinceNow <= 0 && [_settingUID isEqual:OutputUID(DefaultOutput())]) {
@@ -117,25 +186,40 @@
             [self start];
         }
     } else if (_returnUID) {
+        AudioObjectID output = DefaultOutput();
+        NSString *selectedUID = OutputUID(output);
+        UInt32 transport = OutputTransport(output);
+        if (selectedUID && transport && transport != kAudioDeviceTransportTypeBuiltIn &&
+            !SameHeadsetUID(_returnUID, selectedUID)) _routeChanged = YES;
         BOOL restored = YES;
-        for (NSNumber *selector in _savedRoutes) {
-            // Respect an external output explicitly selected during playback.
-            if (_routeChanged && selector.unsignedIntValue != kAudioHardwarePropertyDefaultInputDevice) continue;
-            if (!RestoreRoute(selector.unsignedIntValue, _savedRoutes[selector])) restored = NO;
+        if (!_routeChanged) {
+            for (NSNumber *selector in _savedRoutes) {
+                if (!RestoreRoute(selector.unsignedIntValue, _savedRoutes[selector])) restored = NO;
+            }
         }
         if (restored || _restoreDeadline.timeIntervalSinceNow <= 0) {
-            if (!self.trial) _lastRoute = (_routeChanged || _resumeWake) ? nil : OutputUID(DefaultOutput());
+            if (!self.trial) _lastRoute = (_routeChanged || _resumeWake) ? nil : _returnUID;
             _resumeWake = NO;
             _returnUID = nil;
             if (_quitting) { [NSApp replyToApplicationShouldTerminate:YES]; return; }
-            if (self.trial) { printf("routes_restored=%s\n", restored ? "yes" : "no"); exit(_trialStream && restored ? 0 : 1); }
+            if (self.trial) {
+                BOOL originalRoutes = restored && !_routeChanged;
+                printf("routes_restored=%s\n", originalRoutes ? "yes" : "no");
+                exit(_trialStream && originalRoutes ? 0 : 1);
+            }
         }
     } else if (_source) {
         AudioObjectID current = DefaultOutput();
         if (current && !_stopping && OutputTransport(current) != kAudioDeviceTransportTypeBuiltIn &&
-            ![_uid isEqual:OutputUID(current)]) {
+            !SameHeadsetUID(_uid, OutputUID(current))) {
             _routeChanged = YES;
-            [self stop:@"Вибрано інший аудіовихід"];
+            [self stop:NSLocalizedString(@"Sound output changed", nil)];
+        }
+        if (!_stopping && !self.trial && OtherMicrophoneActivity() == MicrophoneActive) {
+            _callUID = _uid;
+            _callQuietSince = 0;
+            BBLog(@"Handing audio to macOS because another process opened a microphone");
+            [self stop:NSLocalizedString(@"Microphone in use. Switching to macOS audio.", nil)];
         }
         if (!_stopping) {
             [_volume poll];
@@ -143,43 +227,71 @@
                 HAAppendBitrate(&_trace, NSProcessInfo.processInfo.systemUptime, _source.recentKbps);
         }
         if (!_stopping && _deadline && _deadline.timeIntervalSinceNow <= 0) {
-            [self stop:@"Час підключення вичерпано"];
+            [self stop:NSLocalizedString(@"Connection timed out", nil)];
         } else if (!_stopping && _trialEnd && _trialEnd.timeIntervalSinceNow <= 0) {
-            [self stop:@"Перевірку завершено"];
+            [self stop:NSLocalizedString(@"Check complete", nil)];
         }
-    } else if (!self.trial && !_settingRequest && !_sleeping) {
-        NSString *uid = OutputUID(DefaultOutput());
-        BOOL waitingForCall = _callUID && [_callUID isEqual:uid];
-        if (waitingForCall && !HeadsetMicInUse(DefaultOutput())) {
-            _callUID = nil;
+    } else if (!self.trial && !_settingRequest) {
+        AudioObjectID output = DefaultOutput();
+        NSString *uid = OutputUID(output);
+        if (_callUID && SameHeadsetUID(_callUID, uid)) {
             _lastRoute = uid;
-            [self start];
-            return;
-        }
-        if (![_lastRoute isEqual:uid] && (_lastRoute || uid)) {
+            MicrophoneActivity mic = OtherMicrophoneActivity();
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (mic != MicrophoneQuiet) {
+                _callQuietSince = 0;
+                _message = mic == MicrophoneActive ? NSLocalizedString(@"Call mode · microphone in use, audio with macOS.", nil)
+                                                   : NSLocalizedString(@"Waiting for microphone status. Audio is with macOS.", nil);
+            } else if (_callQuietSince == 0) {
+                _callQuietSince = now;
+                _message = NSLocalizedString(@"Microphone released. Returning to music…", nil);
+            } else if (now - _callQuietSince >= 3) {
+                BBLog(@"Microphone idle for three seconds, resuming music");
+                [self start];
+            }
+        } else if (_callUID || (![_lastRoute isEqual:uid] && (_lastRoute || uid))) {
+            _pairingDeadline = nil;
             _callUID = nil;
+            _offerUID = nil;
+            _settingAttempted = NO;
             _lastRoute = uid;
             _message = nil;
             if (uid && [self automaticForOutput:uid]) {
                 [self start];
             }
+        } else if (_pairingDeadline) {
+            if (_pairingDeadline.timeIntervalSinceNow <= 0) {
+                _pairingDeadline = nil;
+                _message = NSLocalizedString(@"Check Bluetooth permission and reconnect.", nil);
+            } else [self start];
         }
     }
     [self refresh];
 }
 
 - (void)toggle:(id)sender {
-    if (_callUID) {
-        [self rememberOutput:_callUID enabled:NO];
+    if (_sleeping || _settingRequest || _settingUID || _stopping || _returnUID) return;
+    if (_source) {
+        [self rememberOutput:_uid enabled:NO];
+        [self stop:NSLocalizedString(@"macOS audio", nil)];
+        return;
+    }
+    AudioObjectID output = DefaultOutput();
+    if (OutputTransport(output) != kAudioDeviceTransportTypeBluetooth) {
+        NSURL *settings = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.Sound-Settings.extension"];
+        [NSWorkspace.sharedWorkspace openURL:settings];
+        return;
+    }
+    NSString *uid = OutputUID(output);
+    if (SameHeadsetUID(_callUID, uid) || (_pairingDeadline && [_lastRoute isEqual:uid])) {
+        [self rememberOutput:uid enabled:NO];
         _callUID = nil;
-        _message = @"Системний звук macOS";
+        _pairingDeadline = nil;
+        _message = NSLocalizedString(@"System audio", nil);
         [self refresh];
         return;
     }
-    if (_source) {
-        [self rememberOutput:_uid enabled:NO];
-        [self stop:@"Звук macOS"];
-    } else if ([_offerUID isEqual:OutputUID(DefaultOutput())]) [self enableHeadset];
+    if ([_offerUID isEqual:uid]) [self enableHeadset];
     else { _settingAttempted = NO; [self start]; }
 }
 
@@ -188,11 +300,11 @@
     NSString *originalUID = OutputUID(output);
     IOBluetoothDevice *headset = PairedOutput(output);
     if (!originalUID || !headset) {
-        _message = @"Виберіть Liberty 5 як аудіовихід";
+        _message = NSLocalizedString(@"Select Liberty 5 as your sound output.", nil);
         if (self.trial) { fprintf(stderr, "%s\n", _message.UTF8String); exit(1); }
         return;
     }
-    _message = @"З’єднання з навушниками…";
+    _message = NSLocalizedString(@"Connecting to headphones…", nil);
     _settingRequest = [[Liberty5Request alloc] initWithDevice:headset];
     [_settingRequest enableLDAC:^(NSString *error) {
         self->_settingRequest = nil;
@@ -203,7 +315,7 @@
             self->_settingAttempted = YES;
             self->_settingUID = originalUID;
             self->_offerUID = nil;
-            self->_message = @"Перевіряємо LDAC після перепідключення…";
+            self->_message = NSLocalizedString(@"Checking LDAC after reconnection…", nil);
             self->_settingReady = [NSDate dateWithTimeIntervalSinceNow:4];
             self->_settingDeadline = [NSDate dateWithTimeIntervalSinceNow:24];
             if (self.trial) puts("liberty_ldac_request=verify");
@@ -216,34 +328,48 @@
 - (void)start {
     if (_sleeping || _source || _returnUID) return;
     AudioObjectID output = DefaultOutput();
-    if (HeadsetMicInUse(output)) {
-        _callUID = OutputUID(output);
-        _message = @"Мікрофон навушників зайнятий. Музичний режим увімкнеться після розмови.";
-        if (self.trial) { fprintf(stderr, "%s\n", _message.UTF8String); exit(1); }
-        [self refresh];
-        return;
-    }
+    NSString *uid = OutputUID(output);
+    if (![_lastRoute isEqual:uid]) _pairingDeadline = nil;
+    _lastRoute = uid;
+    _callUID = nil;
     IOBluetoothDevice *headphones = PairedOutput(output);
     if (!headphones) {
-        _message = @"Перевірте Bluetooth-доступ і вибраний аудіовихід";
+        if (!self.trial && uid && OutputTransport(output) == kAudioDeviceTransportTypeBluetooth) {
+            // Core Audio may select the output before IOBluetooth reports the pair as connected.
+            if (!_pairingDeadline) _pairingDeadline = [NSDate dateWithTimeIntervalSinceNow:8];
+            _message = NSLocalizedString(@"Waiting for the Bluetooth connection…", nil);
+        } else {
+            _message = NSLocalizedString(@"Check Bluetooth access and your selected sound output.", nil);
+            if (self.trial) { fprintf(stderr, "%s\n", _message.UTF8String); exit(1); }
+        }
+        [self refresh];
+        return;
+    }
+    _pairingDeadline = nil;
+    MicrophoneActivity mic = OtherMicrophoneActivity();
+    if (mic != MicrophoneQuiet) {
+        _callUID = uid;
+        _callQuietSince = 0;
+        _message = mic == MicrophoneActive ? NSLocalizedString(@"Microphone in use. Music mode will resume when it is released.", nil)
+                                           : NSLocalizedString(@"Waiting for microphone status. Audio is with macOS.", nil);
         if (self.trial) { fprintf(stderr, "%s\n", _message.UTF8String); exit(1); }
         [self refresh];
         return;
     }
-    _uid = OutputUID(output);
+    _uid = uid;
     BOOL offersLibertyControl = [A2DPCodec codecWithID:CodecIDLDAC] && Liberty5HasControlService(headphones);
     NSMutableDictionary *routes = [NSMutableDictionary dictionary];
     for (NSNumber *number in @[@(kAudioHardwarePropertyDefaultOutputDevice), @(kAudioHardwarePropertyDefaultInputDevice),
                                @(kAudioHardwarePropertyDefaultSystemOutputDevice)]) {
         AudioObjectID device = DefaultDevice(number.unsignedIntValue);
         NSString *uid = OutputUID(device);
-        if (uid && OutputTransport(device) == kAudioDeviceTransportTypeBluetooth &&
-            [DeviceName(device) isEqual:headphones.name]) routes[number] = uid;
+        if (uid && (device == output || [PairedOutput(device).addressString isEqual:headphones.addressString]))
+            routes[number] = uid;
     }
     _savedRoutes = [routes copy];
     _deviceName = headphones.name;
-    _message = @"Узгоджуємо кодек…";
-    _deadline = [NSDate dateWithTimeIntervalSinceNow:40];
+    _message = NSLocalizedString(@"Preparing system audio. Allow access if macOS asks.", nil);
+    _deadline = nil;
     _linkStatus = LinkStatusConnecting;
     _trace = (HABitrateTrace){0};
     _nativeFallback = NO;
@@ -282,19 +408,22 @@
         [weakSelf ended:code];
     };
     [_source start];
-    // Creating the system audio tap may wait synchronously for the first privacy prompt.
-    if (_deadline && !_stopping) _deadline = [NSDate dateWithTimeIntervalSinceNow:40];
     [self refresh];
 }
 
 - (void)updateStatus:(LinkStatus)status rate:(double)rate {
     _linkStatus = status;
+    if (status == LinkStatusConnecting && !_stopping && !_deadline) {
+        _deadline = [NSDate dateWithTimeIntervalSinceNow:40];
+        _message = NSLocalizedString(@"Negotiating codec…", nil);
+        [self refresh];
+    }
     if (_stopping || (status != LinkStatusStreaming && status != LinkStatusIdle)) return;
     CodecConfiguration *config = _source.configuration;
     if (!config) return;
     NSString *name = [A2DPCodec codecWithID:config.codec].displayName;
-    _message = [NSString stringWithFormat:@"%@ · %g кГц%@", name, rate / 1000.,
-                status == LinkStatusIdle ? @" · пауза" : @""];
+    _message = [NSString stringWithFormat:NSLocalizedString(@"%@ · %g kHz%@", nil), name, rate / 1000.,
+                status == LinkStatusIdle ? NSLocalizedString(@" · paused", nil) : @""];
     if (!self.trial || !self.enableLiberty || [config.codec isEqual:CodecIDLDAC]) _deadline = nil;
     if (self.trial && !_trialStream && status == LinkStatusStreaming &&
         (!self.enableLiberty || [config.codec isEqual:CodecIDLDAC])) {
@@ -317,10 +446,17 @@
 - (void)ended:(int)code {
     if (self.trial) printf("session_exit=%d\n", code);
     if (_nativeFallback) {
-        if (_settingAttempted) _message = @"LDAC не оголошено · перевірте Sound Mode у soundcore на Android";
-        else _message = _offerUID ? @"Звук macOS · навушники не оголосили LDAC" : @"Для цієї пари обрано звук macOS";
+        if (_settingAttempted) _message = NSLocalizedString(@"LDAC is unavailable. Check Sound Mode in the soundcore app on Android.", nil);
+        else _message = _offerUID ? NSLocalizedString(@"macOS audio · headphones did not advertise LDAC", nil) : NSLocalizedString(@"This pair is using macOS audio.", nil);
     }
-    else if (!_stopping) _message = @"Сеанс завершився · звук macOS";
+    else if (!_stopping && !self.trial && _uid && OtherMicrophoneActivity() == MicrophoneActive) {
+        // The peer can close A2DP for a call before the next microphone poll.
+        _callUID = _uid;
+        _callQuietSince = 0;
+        _message = NSLocalizedString(@"Call mode · microphone in use, audio with macOS.", nil);
+    }
+    else if (!_stopping) _message = code == 0 ? NSLocalizedString(@"Session ended · macOS audio", nil) :
+        [NSString stringWithFormat:NSLocalizedString(@"Connection ended (code %d). Diagnostics are in the options menu.", nil), code];
     _stopping = NO;
     _source = nil;
     _volume = nil;
@@ -340,7 +476,7 @@
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (!_source && !_returnUID) return NSTerminateNow;
     _quitting = YES;
-    [self stop:@"Завершення"];
+    [self stop:NSLocalizedString(@"Quitting", nil)];
     return NSTerminateLater;
 }
 - (BOOL)trialSucceeded { return _trialStream; }
@@ -366,7 +502,6 @@ int main(int argc, const char *argv[]) {
         App *app = [App new];
         app.enableLiberty = argc == 2 && !strcmp(argv[1], "--check-liberty-ldac");
         app.trial = app.enableLiberty || (argc == 2 && !strcmp(argv[1], "--check-stream"));
-        if (!app.trial) BBLogSetSink(^(NSString *line) {});
         NSApp.delegate = app;
         [NSApp run];
         return app.trial && ![app trialSucceeded] ? 1 : 0;

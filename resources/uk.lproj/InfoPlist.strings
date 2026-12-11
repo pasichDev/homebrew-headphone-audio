@@ -1,0 +1,2 @@
+"NSBluetoothAlwaysUsageDescription" = "Доступ потрібен для передачі музики на обрані Bluetooth-навушники.";
+"NSAudioCaptureUsageDescription" = "Системний звук кодується на цьому Mac і передається у ваші навушники.";

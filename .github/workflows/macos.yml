@@ -1,0 +1,58 @@
+name: macOS builds and Homebrew
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  playback:
+    runs-on: macos-15
+    strategy:
+      matrix:
+        profile: [basic, extended]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_DEVELOPER: 1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch optional encoder sources
+        if: matrix.profile == 'extended'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: jonathanlu98/bluebloom
+          ref: 7c4b2fa03b2e785d13d5e650a30f8751dab54c1a
+          path: build/upstream
+          persist-credentials: false
+      - name: Build the checkout and check codecs
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          codecs=OFF
+          if [[ "$PROFILE" == extended ]]; then
+            cp -R build/upstream/third_party/{libldac,libfreeaptx} vendor/bluebloom/third_party/
+            codecs=ON
+          fi
+          cmake -S . -B build/ci -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DHEADPHONE_EXTENDED_CODECS="$codecs"
+          cmake --build build/ci --parallel
+          build/ci/HeadphoneAudio.app/Contents/MacOS/HeadphoneAudio --check-codecs
+          codesign --verify --strict --deep build/ci/HeadphoneAudio.app
+          ctest --test-dir build/ci --output-on-failure --no-tests=error
+      - name: Audit and install the candidate formula
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          brew tap pasichdev/headphone-audio
+          cp Formula/headphone-audio.rb "$(brew --repo pasichdev/headphone-audio)/Formula/"
+          formula=pasichdev/headphone-audio/headphone-audio
+          if brew command trust >/dev/null 2>&1; then brew trust --formula "$formula"; fi
+          brew audit --formula "$formula"
+          if [[ "$PROFILE" == extended ]]; then
+            brew install "$formula" --with-extended-codecs
+          else
+            brew install "$formula"
+          fi
+          brew test "$formula"
+          headphone-audio --check-codecs

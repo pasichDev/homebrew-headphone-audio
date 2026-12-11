@@ -74,7 +74,7 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     NSButton *options = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"ellipsis.circle" accessibilityDescription:nil]
                                            target:self action:@selector(openOptions:)];
     options.bordered = NO;
-    options.toolTip = @"Дії застосунку";
+    options.toolTip = NSLocalizedString(@"App actions", nil);
     [options setAccessibilityLabel:options.toolTip];
     NSStackView *header = [NSStackView stackViewWithViews:@[app,spacer,options]];
     [_stack addArrangedSubview:header];
@@ -97,7 +97,7 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     [_meter.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
     [_meter.heightAnchor constraintEqualToConstant:89].active = YES;
     NSTextField *caption = Label(11, NSFontWeightMedium, [NSColor colorWithWhite:1 alpha:.76]);
-    caption.stringValue = @"Бітрейт за останні 30 с";
+    caption.stringValue = NSLocalizedString(@"Bitrate over the last 30 s", nil);
     _value = Label(15, NSFontWeightSemibold, NSColor.whiteColor);
     _value.font = [NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightSemibold];
     _trace = [TraceView new];
@@ -126,7 +126,11 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
 }
 - (void)openOptions:(NSButton *)button {
     NSMenu *menu = [NSMenu new];
-    NSMenuItem *quit = [menu addItemWithTitle:@"Завершити Headphone Audio" action:@selector(terminate:) keyEquivalent:@"q"];
+    if (self.optionItems) {
+        for (NSMenuItem *item in self.optionItems()) [menu addItem:item];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    NSMenuItem *quit = [menu addItemWithTitle:NSLocalizedString(@"Quit Headphone Audio", nil) action:@selector(terminate:) keyEquivalent:@"q"];
     quit.target = NSApp;
     [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:button];
 }
@@ -141,7 +145,7 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     _button.enabled = enabled;
     _meter.hidden = !(streaming || paused);
     if (!_meter.hidden) {
-        _value.stringValue = streaming && kbps > 0 ? [NSString stringWithFormat:@"%.0f кбіт/с", kbps] : @"—";
+        _value.stringValue = streaming && kbps > 0 ? [NSString stringWithFormat:NSLocalizedString(@"%.0f kbps", nil), kbps] : @"—";
         _trace.trace = *trace;
         _trace.time = time;
         _trace.needsDisplay = YES;

@@ -9,3 +9,5 @@ Local changes also negotiate LDAC dual-channel endpoints and forward headphone p
 The independently implemented Liberty 5 control uses the A3957 device protocol described by
 [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30/blob/master/lib/src/devices/soundcore/a3957.rs)
 and [Kyōmei](https://github.com/kakushindev/kyomei-core).
+
+The [engine patch](../../docs/bluebloom.patch) contains the source changes relative to the pinned revision, including asynchronous process-tap preparation and cleanup when initialization fails. To check the patch against a pristine checkout of that revision, run `git -C /path/to/bluebloom apply --check /absolute/path/to/docs/bluebloom.patch`. To check it against the vendored files, run `git apply --reverse --check --directory=vendor/bluebloom docs/bluebloom.patch` from the Headphone Audio repository.

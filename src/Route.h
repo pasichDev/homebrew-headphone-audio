@@ -10,4 +10,8 @@ IOBluetoothDevice *PairedOutput(AudioObjectID device);
 NSString *OutputUID(AudioObjectID device);
 AudioObjectID DefaultDevice(AudioObjectPropertySelector selector);
 BOOL RestoreRoute(AudioObjectPropertySelector selector, NSString *uid);
-BOOL HeadsetMicInUse(AudioObjectID output);
+typedef NS_ENUM(NSInteger, MicrophoneActivity) {
+    MicrophoneUnknown, MicrophoneQuiet, MicrophoneActive
+};
+MicrophoneActivity OtherMicrophoneActivity(void);
+BOOL SameHeadsetUID(NSString *first, NSString *second);

@@ -8,7 +8,7 @@ static BOOL CheckFormat(A2DPCodec *codec, NSData *element, double rate, uint16_t
     CodecConfiguration *config = [codec configurationForCapability:element sampleRate:rate options:options];
     NSString *error = nil;
     id<A2DPEncoder> encoder = config ? [codec encoderForConfiguration:config outMTU:mtu options:options error:&error] : nil;
-    if (!encoder.framesPerCall) {
+    if (!encoder.framesPerCall || config.sampleRate != rate) {
         fprintf(stderr, "%s %.0fHz MTU %u: %s\n", codec.displayName.UTF8String, rate, mtu, error.UTF8String ?: "no encoder");
         return NO;
     }
@@ -21,11 +21,16 @@ static BOOL CheckFormat(A2DPCodec *codec, NSData *element, double rate, uint16_t
         if (!batch) return NO;
         for (NSData *packet in batch) {
             if (!packet.length || packet.length > mtu) return NO;
+            const uint8_t *data = packet.bytes;
+            if (![codec.identifier isEqual:CodecIDAptX]) {
+                if (packet.length <= 12 || (data[0] >> 6) != 2 ||
+                    ((data[2] << 8) | data[3]) != (uint16_t)packets) return NO;
+            }
             if ([codec.identifier isEqual:CodecIDLDAC]) {
-                const uint8_t *data = packet.bytes;
+                NSUInteger rateID = [@[@44100, @48000, @88200, @96000] indexOfObject:@(rate)];
                 const uint8_t *configured = config.element.bytes;
                 // RTP header, payload header, LDAC sync byte, then sampling and channel configuration.
-                if (packet.length < 16 || data[13] != 0xaa ||
+                if (packet.length < 16 || data[13] != 0xaa || (data[14] >> 5) != rateID ||
                     ((data[14] >> 3) & 3) != (configured[9] == 2 ? 1 : 2)) return NO;
             }
             packets++;

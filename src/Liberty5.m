@@ -11,7 +11,11 @@ static BluetoothRFCOMMChannelID ControlChannel(IOBluetoothDevice *device) {
     return 0;
 }
 
-BOOL Liberty5HasControlService(IOBluetoothDevice *device) { return ControlChannel(device) != 0; }
+BOOL Liberty5HasControlService(IOBluetoothDevice *device) {
+    NSString *name = [device.name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    return ([name isEqual:@"soundcore liberty 5"] || [name isEqual:@"liberty 5"] || [name isEqual:@"a3957"]) &&
+        ControlChannel(device) != 0;
+}
 
 static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     uint8_t sum = 0;
@@ -47,11 +51,11 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 
 - (void)enableLDAC:(void (^)(NSString *))completion {
     _completion = [completion copy];
-    if (!_device.isConnected) { [self finish:@"Підключіть Liberty 5 до Mac"]; return; }
+    if (!_device.isConnected) { [self finish:NSLocalizedString(@"Connect Liberty 5 to your Mac.", nil)]; return; }
     __weak Liberty5Request *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         Liberty5Request *request = weakSelf;
-        if (request) [request finish:request->_sentSetting ? nil : @"Канал керування Liberty 5 не відповідає"];
+        if (request) [request finish:request->_sentSetting ? nil : NSLocalizedString(@"Liberty 5 control channel is not responding.", nil)];
     });
     IOReturn status = [_device performSDPQuery:self];
     if (status != kIOReturnSuccess) [self openChannel];
@@ -63,11 +67,11 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 
 - (void)openChannel {
     BluetoothRFCOMMChannelID channelID = ControlChannel(_device);
-    if (!channelID) { [self finish:@"Сервіс керування моделі A3957 недоступний"]; return; }
+    if (!channelID) { [self finish:NSLocalizedString(@"The A3957 control service is unavailable.", nil)]; return; }
     IOBluetoothRFCOMMChannel *channel = nil;
     IOReturn status = [_device openRFCOMMChannelAsync:&channel withChannelID:channelID delegate:self];
     if (status != kIOReturnSuccess) {
-        [self finish:[NSString stringWithFormat:@"Mac не відкрив канал керування (0x%08x)",status]];
+        [self finish:[NSString stringWithFormat:NSLocalizedString(@"The Mac could not open the control channel (0x%08x).", nil),status]];
     } else if (_completion) _channel = channel;
 }
 
@@ -78,14 +82,14 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
     bytes[length-1] = Sum(bytes, length-1);
     IOReturn status = [_channel writeSync:bytes length:length];
     if (status != kIOReturnSuccess) {
-        [self finish:[NSString stringWithFormat:@"Помилка передачі команди 01-%02x (0x%08x)",command,status]];
+        [self finish:[NSString stringWithFormat:NSLocalizedString(@"Could not send command 01-%02x (0x%08x).", nil),command,status]];
     } else if (includeValue) _sentSetting = YES;
 }
 
 - (void)rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel *)channel status:(IOReturn)status {
     if (!_completion) return;
     if (status != kIOReturnSuccess) {
-        [self finish:[NSString stringWithFormat:@"Канал Soundcore недоступний (0x%08x)",status]];
+        [self finish:[NSString stringWithFormat:NSLocalizedString(@"Soundcore control channel unavailable (0x%08x).", nil),status]];
         return;
     }
     _channel = channel;
@@ -111,10 +115,16 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
         }
         uint8_t group = bytes[5], command = bytes[6];
         // The A3957 state response stores its LDAC flag at body offset 129.
-        BOOL ldacAlreadyEnabled = frameSize >= 140 && bytes[9 + 129] == 1;
+        // The recorded A3957 layout begins its serial field with the four model digits.
+        BOOL knownLayout = frameSize >= 140 && memcmp(bytes + 9 + 16, "3957", 4) == 0;
+        uint8_t ldacFlag = knownLayout ? bytes[9 + 129] : UINT8_MAX;
         [_incoming replaceBytesInRange:NSMakeRange(0,frameSize) withBytes:NULL length:0];
-        if (group == 1 && command == 1 && frameSize >= 140 && !_sentSetting) {
-            if (ldacAlreadyEnabled) [self finish:nil];
+        if (group == 1 && command == 1 && !_sentSetting) {
+            if (ldacFlag > 1) {
+                [self finish:NSLocalizedString(@"Unrecognized Liberty 5 response. Use the soundcore app.", nil)];
+                return;
+            }
+            if (ldacFlag == 1) [self finish:nil];
             else [self writeCommand:0xff value:YES];
         } else if (group == 1 && (command == 0xff || command == 0x7f) && _sentSetting) {
             [self finish:nil];
@@ -123,6 +133,6 @@ static uint8_t Sum(const uint8_t *bytes, NSUInteger length) {
 }
 
 - (void)rfcommChannelClosed:(IOBluetoothRFCOMMChannel *)channel {
-    [self finish:_sentSetting ? nil : @"Навушники закрили канал керування"];
+    [self finish:_sentSetting ? nil : NSLocalizedString(@"The headphones closed the control channel.", nil)];
 }
 @end
