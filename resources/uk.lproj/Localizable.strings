@@ -34,6 +34,9 @@
 "Returning audio to macOS…" = "Повертаємо звук macOS…";
 "Select Liberty 5 as your sound output." = "Виберіть Liberty 5 як аудіовихід";
 "Select your headphones" = "Виберіть навушники";
+"Saved headphones" = "Збережені навушники";
+"Saved on this Mac · Headphones not selected" = "Збережено на цьому Mac · Навушники не вибрано";
+"Changes apply the next time this pair plays through Headphone Audio." = "Зміни діятимуть, коли ці навушники знову відтворюватимуть звук через Headphone Audio.";
 "Session ended · macOS audio" = "Сеанс завершився · звук macOS";
 "Show log in Finder" = "Показати журнал у Finder";
 "Sound output changed" = "Вибрано інший аудіовихід";

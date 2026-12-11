@@ -29,6 +29,64 @@
 
 static void CheckLevel(double actual, double expected) { assert(fabs(actual - expected) < 0.00001); }
 
+static void CheckRestoredListeningLevel(void) {
+    VolumeSource *source = [VolumeSource new];
+    source.playbackGain = 1;
+    source.writable = YES;
+    ResonoOutputVolume *volume = [[ResonoOutputVolume alloc] initWithSource:source preferredLevel:@0.25];
+    __block NSNumber *saved;
+    __block NSUInteger changes = 0;
+    volume.userLevelChanged = ^(double level) { saved = @(level); changes++; };
+    CheckLevel(source.playbackGain, 0.25);
+    CheckLevel(volume.level, 0.25);
+    [volume receivedRemoteVolume:0]; // Muted or momentarily uninitialized firmware.
+    CheckLevel(source.playbackGain, 0.25);
+    [volume receivedRemoteVolume:64];
+    CheckLevel(source.playbackGain, 0.25 / (64.0 / 127));
+    CheckLevel(volume.level, 0.25);
+    assert(!source.commands && !changes);
+    [volume setPanelLevel:0.37];
+    CheckLevel(saved.doubleValue, 0.37);
+    assert(changes == 1 && source.commands == 1);
+    source.reply(44); // Quantization must not replace explicit listening intent.
+    CheckLevel(saved.doubleValue, 0.37);
+    assert(changes == 1);
+
+    source.playbackGain = 1;
+    volume = [[ResonoOutputVolume alloc] initWithSource:source preferredLevel:saved];
+    volume.userLevelChanged = ^(double level) { saved = @(level); changes++; };
+    [volume receivedRemoteVolume:127]; // Headset starts at full strength on reconnect.
+    CheckLevel(source.playbackGain, 0.37);
+    CheckLevel(volume.level, 0.37);
+    assert(changes == 1 && source.commands == 1);
+    [volume observeOutput:1 level:0.85 muted:NO]; // Baseline only.
+    [volume observeOutput:1 level:0.80 muted:NO];
+    CheckLevel(saved.doubleValue, 0.32);
+    assert(changes == 2);
+    source.reply(41);
+    [volume observeOutput:1 level:0.80 muted:YES];
+    assert(changes == 3 && saved.doubleValue == 0);
+    source.reply(0);
+    [volume receivedRemoteVolume:-1];
+    CheckLevel(source.playbackGain, 0);
+    NSUInteger writes = source.commands;
+    source.playbackGain = 1;
+    volume = [[ResonoOutputVolume alloc] initWithSource:source preferredLevel:saved];
+    CheckLevel(source.playbackGain, 0);
+    [volume receivedRemoteVolume:127];
+    CheckLevel(source.playbackGain, 0);
+    assert(!volume.level && writes == source.commands);
+
+    source.playbackGain = 0.48;
+    volume = [[ResonoOutputVolume alloc] initWithSource:source preferredLevel:nil];
+    CheckLevel(volume.level, 0.48);
+    [volume receivedRemoteVolume:64];
+    CheckLevel(volume.level, 0.48 * 64 / 127);
+    CheckLevel(source.playbackGain, 0.48);
+    volume = [[ResonoOutputVolume alloc] initWithSource:source preferredLevel:@(NAN)];
+    CheckLevel(volume.level, 0.48);
+}
+
 static void CheckHandoffs(void) {
     VolumeSource *source = [[VolumeSource alloc] initWithDevice:(id)[NSObject new] mode:SourceModePlay
                                                            rate:48000 file:nil seconds:0 systemAudio:NO];
@@ -250,6 +308,7 @@ static void CheckAcknowledgment(void) {
 
 int main(void) {
     @autoreleasepool {
+        CheckRestoredListeningLevel();
         CheckHandoffs();
         CheckAcceptedOvershoot();
         CheckUnacknowledgedIncrease(NO);

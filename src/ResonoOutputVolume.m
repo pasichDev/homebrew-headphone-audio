@@ -24,15 +24,30 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
     double _amplifierCeiling;  // A missing reply may leave the amplifier above that position.
     BOOL _canWrite, _receivesAbsoluteVolume, _awaiting;
     NSUInteger _requestID;
-    double _desired;
+    double _desired, _preferredLevel;
+    BOOL _restoreOnReport;
     double _lastSystemLevel, _beforeMute;
     BOOL _systemMuted;
 }
 - (instancetype)initWithSource:(A2DPSource *)source {
+    return [self initWithSource:source preferredLevel:nil];
+}
+- (instancetype)initWithSource:(A2DPSource *)source preferredLevel:(NSNumber *)preferredLevel {
     if ((self = [super init])) {
         _source = source;
         _amplifier = _amplifierCeiling = 1;
         _level = _desired = source.playbackGain;
+        _preferredLevel = NAN;
+        if ([preferredLevel isKindOfClass:NSNumber.class]) {
+            double target = preferredLevel.doubleValue;
+            if (isfinite(target) && target >= 0 && target <= 1) {
+                // Assume a full-strength headset before the first packet. Its amp can reset
+                // independently of the Mac, including after charging in the case.
+                _preferredLevel = _desired = target;
+                _restoreOnReport = YES;
+                [self applySoftwareLevel];
+            }
+        }
     }
     return self;
 }
@@ -45,6 +60,8 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
 - (void)receivedRemoteVolume:(int)volume {
     if (volume < 0 || volume > 127) {
         _canWrite = _receivesAbsoluteVolume = NO;
+        _restoreOnReport = isfinite(_preferredLevel);
+        if (_preferredLevel == 0) _source.playbackGain = 0;
         if (_awaiting) {
             _requestID++;
             _awaiting = NO;
@@ -54,13 +71,23 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
     }
     _canWrite = _receivesAbsoluteVolume = YES;
     _amplifier = volume / 127.0;
-    // A passive report, including the first after reconnection, never changes the sound.
     if (_awaiting) {
         _amplifierCeiling = fmax(_amplifierCeiling, _amplifier);
         [self limitPendingGain];
     } else {
         _amplifierCeiling = _amplifier;
-        _level = _desired = _amplifier * _source.playbackGain;
+        if (_restoreOnReport) {
+            // Calibrate the stored user target against the actual amp using PCM only.
+            // When the amp is muted, keep the startup ceiling until we know its audible level.
+            _desired = _preferredLevel;
+            if (_amplifier == 0) {
+                _source.playbackGain = _desired;
+                _level = 0;
+            } else {
+                _restoreOnReport = NO;
+                [self applySoftwareLevel];
+            }
+        } else _level = _desired = _amplifier * _source.playbackGain;
     }
 }
 - (BOOL)handleRemoteVolumeButton:(uint8_t)operation {
@@ -123,6 +150,10 @@ static BOOL ReadVolume(AudioObjectID device, Float32 *level, BOOL *muted) {
 - (void)setPanelLevel:(double)level {
     if (!isfinite(level)) return;
     _desired = fmin(1, fmax(0, level));
+    BOOL changed = _preferredLevel != _desired;
+    _preferredLevel = _desired;
+    if (_canWrite) _restoreOnReport = NO;
+    if (changed && _userLevelChanged) _userLevelChanged(_preferredLevel);
     [self applyRequestedLevel];
 }
 - (void)observeOutput:(AudioObjectID)device level:(double)level muted:(BOOL)muted {

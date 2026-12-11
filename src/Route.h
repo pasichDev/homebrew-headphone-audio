@@ -15,3 +15,4 @@ typedef NS_ENUM(NSInteger, MicrophoneActivity) {
 };
 MicrophoneActivity OtherMicrophoneActivity(void);
 BOOL SameHeadsetUID(NSString *first, NSString *second);
+NSString *BluetoothAddressForUID(NSString *uid);

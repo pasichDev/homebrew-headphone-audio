@@ -3,6 +3,8 @@
 #import "ResonoLiberty5Request.h"
 #include <math.h>
 
+static NSString *const DetailsExpandedPreference = @"PlaybackPanelDetailsExpanded";
+
 static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     NSTextField *field = [NSTextField labelWithString:@""];
     field.font = [NSFont systemFontOfSize:size weight:weight];
@@ -109,6 +111,7 @@ static NSString *Percentage(NSInteger percent) {
 
 @implementation ResonoPlaybackPanel {
     __weak id _target;
+    NSUserDefaults *_defaults;
     SEL _action;
     NSTextField *_device, *_status, *_value;
     NSButton *_button;
@@ -125,7 +128,14 @@ static NSString *Percentage(NSInteger percent) {
     ResonoPlaybackDetails *_details;
 }
 - (instancetype)initWithTarget:(id)target action:(SEL)action {
-    if ((self = [super initWithNibName:nil bundle:nil])) { _target = target; _action = action; }
+    return [self initWithTarget:target action:action defaults:NSUserDefaults.standardUserDefaults];
+}
+- (instancetype)initWithTarget:(id)target action:(SEL)action defaults:(NSUserDefaults *)defaults {
+    if ((self = [super initWithNibName:nil bundle:nil])) {
+        _target = target;
+        _action = action;
+        _defaults = defaults;
+    }
     return self;
 }
 - (void)loadView {
@@ -252,13 +262,11 @@ static NSString *Percentage(NSInteger percent) {
     _disclosure.contentTintColor = NSColor.secondaryLabelColor;
     _disclosure.imagePosition = NSImageLeading;
     _disclosure.alignment = NSTextAlignmentLeft;
-    _disclosure.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
-    [_disclosure setAccessibilityExpanded:NO];
     [_stack addArrangedSubview:_disclosure];
     [_stack setCustomSpacing:9 afterView:_button];
     [_disclosure.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
 
-    _details = [[ResonoPlaybackDetails alloc] initWithFrame:NSZeroRect];
+    _details = [[ResonoPlaybackDetails alloc] initWithFrame:NSZeroRect defaults:_defaults];
     __weak ResonoPlaybackPanel *weakSelf = self;
     _details.codecItems = ^{ return weakSelf.codecItems ? weakSelf.codecItems() : @[]; };
     _details.ldacQualityItems = ^{ return weakSelf.ldacQualityItems ? weakSelf.ldacQualityItems() : @[]; };
@@ -267,7 +275,7 @@ static NSString *Percentage(NSInteger percent) {
     };
     _details.layoutChanged = ^{ [weakSelf fitPanel]; if (weakSelf.detailsChanged) weakSelf.detailsChanged(); };
     [_stack addArrangedSubview:_details];
-    _details.hidden = YES;
+    [self applyDetailsExpanded:[_defaults boolForKey:DetailsExpandedPreference]];
     [_details.widthAnchor constraintEqualToAnchor:_stack.widthAnchor].active = YES;
 }
 - (void)displayVolume:(double)level {
@@ -306,11 +314,15 @@ static NSString *Percentage(NSInteger percent) {
     if (batteryWasHidden != _batteryRow.hidden || volumeWasHidden != _volumeRow.hidden) [self fitPanel];
 }
 - (BOOL)detailsExpanded { return _details != nil && !_details.hidden; }
+- (void)applyDetailsExpanded:(BOOL)expanded {
+    _details.hidden = !expanded;
+    [_disclosure setAccessibilityExpanded:expanded];
+    _disclosure.image = [NSImage imageWithSystemSymbolName:expanded ? @"chevron.down" : @"chevron.right" accessibilityDescription:nil];
+}
 - (void)toggleDetails:(id)sender {
-    BOOL opening = !self.detailsExpanded;
-    _details.hidden = !opening;
-    [_disclosure setAccessibilityExpanded:opening];
-    _disclosure.image = [NSImage imageWithSystemSymbolName:opening ? @"chevron.down" : @"chevron.right" accessibilityDescription:nil];
+    BOOL expanded = !self.detailsExpanded;
+    [self applyDetailsExpanded:expanded];
+    [_defaults setBool:expanded forKey:DetailsExpandedPreference];
     if (self.detailsChanged) self.detailsChanged();
     [self fitPanel];
 }

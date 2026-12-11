@@ -34,6 +34,9 @@
 "Returning audio to macOS…" = "Returning audio to macOS…";
 "Select Liberty 5 as your sound output." = "Select Liberty 5 as your sound output.";
 "Select your headphones" = "Select your headphones";
+"Saved headphones" = "Saved headphones";
+"Saved on this Mac · Headphones not selected" = "Saved on this Mac · Headphones not selected";
+"Changes apply the next time this pair plays through Headphone Audio." = "Changes apply the next time this pair plays through Headphone Audio.";
 "Session ended · macOS audio" = "Session ended · macOS audio";
 "Show log in Finder" = "Show log in Finder";
 "Sound output changed" = "Sound output changed";

@@ -1,6 +1,8 @@
 #import "ResonoPlaybackDetails.h"
 #include <math.h>
 
+static NSString *const ConnectionTabPreference = @"PlaybackPanelConnectionTabSelected";
+
 static const CGFloat ContentWidth = 300;
 
 static NSStackView *Column(void) {
@@ -35,6 +37,7 @@ static NSStackView *Row(NSString *title, NSView *control) {
 @end
 
 @implementation ResonoPlaybackDetails {
+    NSUserDefaults *_defaults;
     NSSegmentedControl *_tabs, *_mode;
     NSButton *_codec, *_quality, *_reset;
     NSStackView *_sound, *_connection, *_qualityRow;
@@ -48,13 +51,17 @@ static NSStackView *Row(NSString *title, NSView *control) {
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
+    return [self initWithFrame:frame defaults:NSUserDefaults.standardUserDefaults];
+}
+- (instancetype)initWithFrame:(NSRect)frame defaults:(NSUserDefaults *)defaults {
     if (!(self = [super initWithFrame:frame])) return nil;
+    _defaults = defaults;
     self.orientation = NSUserInterfaceLayoutOrientationVertical;
     self.alignment = NSLayoutAttributeLeading;
     self.spacing = 12;
     _tabs = [NSSegmentedControl segmentedControlWithLabels:@[NSLocalizedString(@"Sound", nil),NSLocalizedString(@"Connection", nil)]
                                              trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changedTab:)];
-    _tabs.selectedSegment = 0;
+    _tabs.selectedSegment = [_defaults boolForKey:ConnectionTabPreference] ? 1 : 0;
     _tabs.segmentDistribution = NSSegmentDistributionFillEqually;
     [_tabs setAccessibilityLabel:NSLocalizedString(@"Connection details", nil)];
     [self addArrangedSubview:_tabs];
@@ -151,7 +158,10 @@ static NSStackView *Row(NSString *title, NSView *control) {
     [_document addSubview:_tabs.selectedSegment == 0 ? _sound : _connection];
     [self fitDocument];
     [_document scrollPoint:NSZeroPoint];
-    if (sender && self.layoutChanged) self.layoutChanged();
+    if (sender) {
+        [_defaults setBool:(_tabs.selectedSegment == 1) forKey:ConnectionTabPreference];
+        if (self.layoutChanged) self.layoutChanged();
+    }
 }
 - (void)fitDocument {
     NSStackView *page = _tabs.selectedSegment == 0 ? _sound : _connection;

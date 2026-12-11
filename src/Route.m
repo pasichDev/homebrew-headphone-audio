@@ -49,6 +49,11 @@ BOOL SameHeadsetUID(NSString *first, NSString *second) {
     return AddressFromUID(first, &a) && AddressFromUID(second, &b) && memcmp(&a, &b, sizeof(a)) == 0;
 }
 
+NSString *BluetoothAddressForUID(NSString *uid) {
+    BluetoothDeviceAddress address;
+    return AddressFromUID(uid, &address) ? IOBluetoothNSStringFromDeviceAddress(&address) : nil;
+}
+
 static IOBluetoothDevice *ConnectedPair(NSString *uid, NSString *name, NSArray<IOBluetoothDevice *> *devices) {
     BluetoothDeviceAddress parsed;
     BOOL hasAddress = AddressFromUID(uid, &parsed);

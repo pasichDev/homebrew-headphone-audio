@@ -31,7 +31,7 @@
     ResonoDiagnostics *_diagnostics;
     ResonoAppMenu *_appMenu;
     ResonoPlaybackSettings *_profile;
-    NSString *_profileAddress;
+    __weak ResonoPlaybackSettings *_detailsProfile;
     IOBluetoothDevice *_sessionDevice;
     ResonoLiberty5Request *_noiseRequest;
     NSInteger _battery;
@@ -69,6 +69,7 @@
     _battery = -1;
     __weak ResonoAppDelegate *weakSelf = self;
     if (!self.trial) {
+        _profile = [ResonoPlaybackSettings lastProfileWithDefaults:[self profileDefaults]];
         _batteryMonitor = [ResonoBatteryMonitor new];
         _batteryMonitor.didChange = ^{ [weakSelf refresh]; };
         ResonoDiagnostics *diagnostics = _diagnostics;
@@ -101,25 +102,39 @@
     else [self tick:nil];
 }
 
-- (ResonoPlaybackSettings *)profileForDevice:(IOBluetoothDevice *)device {
-    NSString *address = device.addressString;
+- (NSUserDefaults *)profileDefaults { return NSUserDefaults.standardUserDefaults; }
+
+- (ResonoPlaybackSettings *)profileForAddress:(NSString *)rawAddress name:(NSString *)name {
+    NSString *address = [rawAddress.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
     if (!address.length) return nil;
-    if (![_profileAddress isEqual:address]) {
-        _profile = [[ResonoPlaybackSettings alloc] initWithDefaults:NSUserDefaults.standardUserDefaults deviceAddress:address];
-        _profileAddress = [address copy];
+    if (![_profile.deviceAddress isEqual:address]) {
+        _profile = [[ResonoPlaybackSettings alloc] initWithDefaults:[self profileDefaults] deviceAddress:address];
     }
+    if (!self.trial) [_profile rememberAsLastWithName:name];
     return _profile;
 }
+- (ResonoPlaybackSettings *)profileForDevice:(IOBluetoothDevice *)device {
+    return [self profileForAddress:device.addressString name:device.name];
+}
 - (ResonoPlaybackSettings *)displayedProfile {
-    return [self profileForDevice:_sessionDevice ?: PairedOutput(DefaultOutput())];
+    if (_sessionDevice) return [self profileForDevice:_sessionDevice];
+    AudioObjectID output = DefaultOutput();
+    UInt32 transport = OutputTransport(output);
+    if (transport == kAudioDeviceTransportTypeBluetooth) return [self profileForDevice:PairedOutput(output)];
+    return transport == kAudioDeviceTransportTypeBluetoothLE ? nil : _profile;
 }
 - (NSArray<NSMenuItem *> *)codecChoices:(BOOL)quality {
     ResonoPlaybackSettings *profile = [self displayedProfile];
-    if (!profile || _settingRequest || _settingUID || _noiseRequest) return @[];
+    if (!profile || profile != _detailsProfile || _settingRequest || _settingUID || _noiseRequest) return @[];
     __weak ResonoAppDelegate *weakSelf = self;
+    BOOL (^canApply)(void) = ^BOOL{
+        ResonoAppDelegate *app = weakSelf;
+        return app && !app->_settingRequest && !app->_settingUID && !app->_noiseRequest &&
+            app->_detailsProfile == profile && [app displayedProfile] == profile;
+    };
     void (^changed)(void) = ^{ [weakSelf applyCodecSelection:profile]; };
-    if (quality) return [profile ldacQualityItemsForRate:_source.configuration.sampleRate didChange:changed];
-    return [profile codecItemsDidChange:changed];
+    if (quality) return [profile ldacQualityItemsForRate:_source.configuration.sampleRate selectionGuard:canApply didChange:changed];
+    return [profile codecItemsWithSelectionGuard:canApply didChange:changed];
 }
 - (void)applyCodecSelection:(ResonoPlaybackSettings *)profile {
     if (_settingRequest || _settingUID || _noiseRequest || [self displayedProfile] != profile) return;
@@ -128,7 +143,8 @@
             _nativeFallback = YES;
             [self stop:NSLocalizedString(@"Returning audio to macOS…", nil)];
         } else [_source updateOptions:profile.options];
-    } else if (_nativeFallback && profile.options.preferredCodec && !_sleeping && !_callUID) {
+    } else if (_nativeFallback && profile.options.preferredCodec && !_sleeping && !_callUID &&
+               (_returnUID || OutputTransport(DefaultOutput()) == kAudioDeviceTransportTypeBluetooth)) {
         NSString *uid = _uid ?: _returnUID ?: OutputUID(DefaultOutput());
         if (SameHeadsetUID(_requestedUID, uid) || [self automaticForOutput:uid]) {
             _offerUID = nil;
@@ -144,12 +160,16 @@
         if (_volume && _panelVolume == _volume && (_linkStatus == LinkStatusStreaming || _linkStatus == LinkStatusIdle))
             [_volume setPanelLevel:level];
     } else if (_nativeVolumeDevice) {
-        if (!ResonoSetNativeVolume(_nativeVolumeDevice, level)) [self refreshPanel:NO];
+        if (ResonoSetNativeVolume(_nativeVolumeDevice, level)) {
+            // Keep an explicit native slider choice for this pair's next app-managed stream.
+            if (DefaultOutput() == _nativeVolumeDevice && OutputTransport(_nativeVolumeDevice) == kAudioDeviceTransportTypeBluetooth)
+                [self profileForDevice:PairedOutput(_nativeVolumeDevice)].preferredVolume = @(level);
+        } else [self refreshPanel:NO];
     }
 }
 - (void)changeVideo:(BOOL)video band:(HAEQBand)band {
     ResonoPlaybackSettings *profile = [self displayedProfile];
-    if (!profile || _stopping || _returnUID) return;
+    if (!profile || profile != _detailsProfile || _stopping || _returnUID) return;
     profile.videoMode = video;
     profile.equalizerBand = band;
     _source.videoMode = profile.videoMode;
@@ -247,6 +267,11 @@
     NSString *name = needsOutput ? NSLocalizedString(@"Select your headphones", nil) : (_deviceName ?: DeviceName(output) ?: NSLocalizedString(@"Bluetooth headphones", nil));
     NSString *state = needsOutput ? NSLocalizedString(@"Connect Bluetooth headphones and select them as the output in Sound Settings.", nil)
                                   : (_message ?: NSLocalizedString(@"System audio", nil));
+    ResonoPlaybackSettings *saved = needsOutput ? _profile : nil;
+    if (saved) {
+        name = saved.displayName ?: NSLocalizedString(@"Saved headphones", nil);
+        state = NSLocalizedString(@"Saved on this Mac · Headphones not selected", nil);
+    }
     _item.button.toolTip = [NSString stringWithFormat:@"%@ · %@", name, state];
     if (!opening && !_popover.shown) return;
     NSString *action = _source ? NSLocalizedString(@"Return audio to macOS", nil) : NSLocalizedString(@"Enable automatic quality", nil);
@@ -269,18 +294,23 @@
     double level = streamVolume ? _volume.level : NAN;
     BOOL nativeVolume = !_source && !_returnUID && !_stopping && !_sleeping &&
         (bluetooth || lowEnergy) && ResonoReadNativeVolume(output, &level);
+    NSNumber *savedLevel = saved.preferredVolume;
+    if (!savedLevel && saved && saved.playbackGain < 1) savedLevel = @(saved.playbackGain);
     // Keep a drag attached to the pair and session on which it started.
     if (!_panel.trackingVolume) {
         _panelVolume = streamVolume ? _volume : nil;
         _nativeVolumeDevice = nativeVolume ? output : kAudioObjectUnknown;
     }
     [_panel showBattery:parts overall:(_source && !_stopping ? _battery : -1)
-                 volume:(streamVolume || nativeVolume ? level : NAN) canChangeVolume:streamVolume || nativeVolume];
+                 volume:(savedLevel ? savedLevel.doubleValue : level) canChangeVolume:streamVolume || nativeVolume];
     if (_panel.detailsExpanded) {
-        ResonoPlaybackSettings *profile = [self displayedProfile];
+        ResonoPlaybackSettings *profile = saved ?: [self displayedProfile];
+        _detailsProfile = profile;
         NSArray *health = [profile healthLinesForSource:_source] ?: @[];
         NSString *hint = nil;
-        if (profile && !_source) {
+        if (saved) {
+            hint = NSLocalizedString(@"Changes apply the next time this pair plays through Headphone Audio.", nil);
+        } else if (profile && !_source) {
             hint = _nativeFallback && HA_EXTENDED_CODECS ?
                 ExtraText(@"macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio.") :
                 ExtraText(@"Settings are saved for this pair and take effect during Headphone Audio playback.");
@@ -454,6 +484,11 @@
             _message = nil;
             if (uid && [self automaticForOutput:uid]) {
                 [self start];
+            } else if (OutputTransport(output) == kAudioDeviceTransportTypeBluetooth) {
+                // Keep the last selected native pair even when the panel stays closed.
+                NSString *address = BluetoothAddressForUID(uid);
+                if (address) [self profileForAddress:address name:DeviceName(output)];
+                else [self profileForDevice:PairedOutput(output)];
             }
         } else if (_pairingDeadline) {
             if (_pairingDeadline.timeIntervalSinceNow <= 0) {
@@ -590,7 +625,8 @@
     _source.videoMode = profile.videoMode;
     _source.playbackGain = profile ? profile.playbackGain : 1;
     _source.codecLimitHandler = ^(CodecID codec, double maximum) { [profile rememberCodec:codec maximumKbps:maximum]; };
-    _volume = [[ResonoOutputVolume alloc] initWithSource:_source];
+    _volume = [[ResonoOutputVolume alloc] initWithSource:_source preferredLevel:profile.preferredVolume];
+    _volume.userLevelChanged = ^(double level) { profile.preferredVolume = @(level); };
     _activity = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                                                            reason:@"Bluetooth audio playback"];
     __weak ResonoAppDelegate *weakSelf = self;
@@ -685,7 +721,7 @@
         (code != 0 || _source.headphonesLeft) && [self automaticForOutput:_uid]) [self retryAfterLoss];
     _stopping = NO;
     [_batteryMonitor reset];
-    if (_sessionDevice && _source && _volume) [self profileForDevice:_sessionDevice].playbackGain = _source.playbackGain;
+    if (_sessionDevice && _source && _volume && !_profile.preferredVolume) _profile.playbackGain = _source.playbackGain;
     _sessionDevice = nil;
     _source = nil;
     _volume = nil;

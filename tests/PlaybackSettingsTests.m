@@ -94,7 +94,7 @@ static void CheckLDAC(ResonoPlaybackSettings *settings, RemoteCodec *remote) {
     assert(![settings selectLDACPreset:99]);
     if (!encoder) {
         assert(![settings selectLDACPreset:0]);
-        assert(![settings ldacQualityItemsForRate:48000 didChange:^{}].firstObject.enabled);
+        assert(![settings ldacQualityItemsForRate:48000 selectionGuard:^BOOL{ return YES; } didChange:^{}].firstObject.enabled);
         return;
     }
     assert([encoder presetForOptions:settings.options].isAdaptive);
@@ -105,7 +105,7 @@ static void CheckLDAC(ResonoPlaybackSettings *settings, RemoteCodec *remote) {
         for (int i = 0; i < 4; i++) {
             CodecConfiguration *configuration = [encoder configurationForCapability:remote.element sampleRate:rates[i] options:settings.options];
             assert(configuration && configuration.nominalKbps == tiers[preset][i % 2]);
-            NSArray<NSMenuItem *> *items = [settings ldacQualityItemsForRate:rates[i] didChange:^{}];
+            NSArray<NSMenuItem *> *items = [settings ldacQualityItemsForRate:rates[i] selectionGuard:^BOOL{ return YES; } didChange:^{}];
             NSUInteger selected = [items indexOfObjectPassingTest:^BOOL(NSMenuItem *item, NSUInteger index, BOOL *stop) {
                 return item.state == NSControlStateValueOn;
             }];
@@ -117,10 +117,78 @@ static void CheckLDAC(ResonoPlaybackSettings *settings, RemoteCodec *remote) {
     assert([encoder presetForOptions:settings.options].isAdaptive);
 }
 
+static void InvokeMenuChoice(NSArray<NSMenuItem *> *items, NSString *title) {
+    for (NSMenuItem *item in items) {
+        if (![item.title isEqual:title]) continue;
+        assert(item.enabled && item.target && item.action);
+        [item.target performSelectorOnMainThread:item.action withObject:item waitUntilDone:YES];
+        return;
+    }
+    assert(0 && "The expected menu choice must be present");
+}
+
+static void CheckStaleMenu(ResonoPlaybackSettings *pair, ResonoPlaybackSettings *other) {
+    __block ResonoPlaybackSettings *displayed = pair;
+    BOOL (^canApply)(void) = ^BOOL{ return displayed == pair; };
+    __block int changes = 0;
+    void (^changed)(void) = ^{ changes++; };
+    NSArray *codecs = [pair codecItemsWithSelectionGuard:canApply didChange:changed];
+    NSArray *quality = [pair ldacQualityItemsForRate:48000 selectionGuard:canApply didChange:changed];
+    A2DPCodec *ldac = [A2DPCodec codecWithID:CodecIDLDAC];
+    displayed = other;
+    InvokeMenuChoice(codecs, @"AAC");
+    assert(!pair.options.preferredCodec && !other.options.preferredCodec && changes == 0);
+    if (ldac) {
+        InvokeMenuChoice(quality, [NSString stringWithFormat:NSLocalizedString(@"%.0f kbps", nil), 660.0]);
+        assert([ldac presetForOptions:pair.options].isAdaptive && [ldac presetForOptions:other.options].isAdaptive);
+        assert(changes == 0);
+    }
+    displayed = pair;
+    InvokeMenuChoice(codecs, @"AAC");
+    assert([pair.options.preferredCodec isEqual:CodecIDAAC] && changes == 1);
+    displayed = other;
+    InvokeMenuChoice(codecs, NSLocalizedString(@"Automatic", nil));
+    assert([pair.options.preferredCodec isEqual:CodecIDAAC] && !other.options.preferredCodec && changes == 1);
+    displayed = pair;
+    InvokeMenuChoice(codecs, NSLocalizedString(@"Automatic", nil));
+    assert(!pair.options.preferredCodec && changes == 2);
+    if (ldac) {
+        InvokeMenuChoice(quality, [NSString stringWithFormat:NSLocalizedString(@"%.0f kbps", nil), 660.0]);
+        assert([[ldac presetForOptions:pair.options] kbpsAtSampleRate:48000] == 660 && changes == 3);
+        InvokeMenuChoice(quality, NSLocalizedString(@"Adaptive", nil));
+        assert([ldac presetForOptions:pair.options].isAdaptive && changes == 4);
+    }
+}
+
+static void CheckProfileMigration(void) {
+    NSString *suite = [@"Resono.Migration." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    assert(![ResonoPlaybackSettings lastProfileWithDefaults:defaults]);
+    NSString *first = @"AA-BB-CC-DD-EE-01", *second = @"AA-BB-CC-DD-EE-02";
+    [defaults setObject:@{@"videoMode": @YES} forKey:[@"PlaybackProfile." stringByAppendingString:first]];
+    ResonoPlaybackSettings *legacy = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
+    assert([legacy.deviceAddress isEqual:first] && legacy.videoMode && !legacy.preferredVolume);
+    legacy.preferredVolume = @0;
+    legacy.preferredVolume = @2;
+    assert([legacy.preferredVolume isEqual:@0]);
+    [defaults setObject:@{@"displayName": @"Second pair"} forKey:[@"PlaybackProfile." stringByAppendingString:second]];
+    [defaults removeObjectForKey:@"LastPlaybackProfileAddress"];
+    assert(![ResonoPlaybackSettings lastProfileWithDefaults:defaults]); // No evidence of which pair was last.
+    [defaults setObject:@[@"aa:bb:cc:dd:ee:02:output"] forKey:@"AutomaticOutputs"];
+    ResonoPlaybackSettings *previous = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
+    assert([previous.deviceAddress isEqual:second] && [previous.displayName isEqual:@"Second pair"] && !previous.preferredVolume);
+    [legacy rememberAsLastWithName:@"First pair"];
+    ResonoPlaybackSettings *restored = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
+    assert(restored.videoMode && [restored.preferredVolume isEqual:@0] && [restored.displayName isEqual:@"First pair"]);
+    assert([previous.displayName isEqual:@"Second pair"] && !previous.videoMode);
+    [defaults removePersistentDomainForName:suite];
+}
+
 int main(void) {
     @autoreleasepool {
         CheckAlternateEndpoint();
         CheckPeerRejection();
+        CheckProfileMigration();
         NSString *suite = [@"HeadphoneAudio.Test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
         ResonoPlaybackSettings *first = [[ResonoPlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:01"];
@@ -134,6 +202,7 @@ int main(void) {
         const uint8_t ldac[] = {0,0xff,0x2d,0x01,0,0,0xaa,0,0x3c,1};
         RemoteCodec *premium = Endpoint(ldac, sizeof(ldac));
         [first rememberCapabilities:@[native, premium]];
+        CheckStaleMenu(first, other);
         assert([first.capabilityLines[1] containsString:@"LDAC"]);
         assert([first.capabilityLines[1] containsString:@"44.1/48/88.2/96"]);
         assert([first shouldStream:@[native]] == !HA_EXTENDED_CODECS);
@@ -152,6 +221,8 @@ int main(void) {
         assert([restored.options.maxKbps[CodecIDAAC] isEqual:@256]);
         assert(restored.videoMode && restored.equalizerBand.gainDB == 3);
         assert(restored.playbackGain == 0 && other.playbackGain == 1);
+        assert([restored.capabilityLines isEqual:first.capabilityLines]);
+        [restored rememberCapabilities:@[]];
         assert([restored.capabilityLines isEqual:first.capabilityLines]);
         assert(!other.options.preferredCodec && !other.options.maxKbps.count);
         assert(!other.videoMode && other.equalizerBand.gainDB == 0 && ![other selectCodec:CodecIDAAC]);

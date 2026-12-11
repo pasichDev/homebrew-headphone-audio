@@ -88,17 +88,51 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
     return [parts componentsJoinedByString:@" · "];
 }
 
+static NSString *const ProfilePrefix = @"PlaybackProfile.";
+static NSString *const LastProfileKey = @"LastPlaybackProfileAddress";
+
+static NSString *CanonicalAddress(NSString *address) {
+    return [address.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+}
+
 @implementation ResonoPlaybackSettings {
     NSUserDefaults *_defaults;
     NSString *_key;
     NSArray<RemoteCodec *> *_lastCapabilities;
 }
 
++ (instancetype)lastProfileWithDefaults:(NSUserDefaults *)defaults {
+    NSString *address = [defaults stringForKey:LastProfileKey];
+    if (!address.length || ![defaults dictionaryForKey:[ProfilePrefix stringByAppendingString:address]]) {
+        // Older builds already saved per-device settings, but did not record a last profile.
+        NSDictionary *stored = defaults.dictionaryRepresentation;
+        NSMutableArray<NSString *> *addresses = [NSMutableArray array];
+        for (NSString *key in stored) {
+            if ([key hasPrefix:ProfilePrefix] && key.length > ProfilePrefix.length && [stored[key] isKindOfClass:NSDictionary.class])
+                [addresses addObject:[key substringFromIndex:ProfilePrefix.length]];
+        }
+        address = addresses.count == 1 ? addresses.firstObject : nil;
+        if (!address && addresses.count) {
+            NSMutableArray *outputs = [[defaults stringArrayForKey:@"AutomaticOutputs"] mutableCopy] ?: [NSMutableArray array];
+            NSString *legacy = [defaults stringForKey:@"AutomaticOutput"];
+            if (legacy.length) [outputs insertObject:legacy atIndex:0];
+            for (NSString *output in outputs.reverseObjectEnumerator) {
+                NSString *uid = CanonicalAddress(output);
+                if (uid.length < 17) continue;
+                NSString *candidate = [uid substringToIndex:17];
+                if ([addresses containsObject:candidate]) { address = candidate; break; }
+            }
+        }
+        if (address) [defaults setObject:address forKey:LastProfileKey];
+    }
+    return address ? [[self alloc] initWithDefaults:defaults deviceAddress:address] : nil;
+}
+
 - (instancetype)initWithDefaults:(NSUserDefaults *)defaults deviceAddress:(NSString *)address {
     if (!(self = [super init])) return nil;
-    NSString *canonical = [address.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"];
-    if (!canonical.length) return nil;
-    _key = [@"PlaybackProfile." stringByAppendingString:canonical];
+    _deviceAddress = CanonicalAddress(address);
+    if (!_deviceAddress.length) return nil;
+    _key = [ProfilePrefix stringByAppendingString:_deviceAddress];
     _defaults = defaults;
     NSMutableArray *restored = [NSMutableArray array];
     id saved = [self profile][@"endpoints"];
@@ -113,6 +147,16 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
 }
 
 - (NSDictionary *)profile { return [_defaults dictionaryForKey:_key] ?: @{}; }
+
+- (NSString *)displayName {
+    id name = [self profile][@"displayName"];
+    return [name isKindOfClass:NSString.class] && [name length] ? name : nil;
+}
+
+- (void)rememberAsLastWithName:(NSString *)name {
+    if (name.length && ![name isEqual:self.displayName]) [self setValue:name forProfileField:@"displayName"];
+    if (![_deviceAddress isEqual:[_defaults stringForKey:LastProfileKey]]) [_defaults setObject:_deviceAddress forKey:LastProfileKey];
+}
 
 - (void)setValue:(id)value forProfileField:(NSString *)key {
     NSMutableDictionary *profile = [[self profile] mutableCopy];
@@ -156,6 +200,18 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
         [self setValue:@(gain) forProfileField:@"playbackGain"];
 }
 
+- (NSNumber *)preferredVolume {
+    id value = [self profile][@"preferredVolume"];
+    if (![value isKindOfClass:NSNumber.class]) return nil;
+    double level = [value doubleValue];
+    return level >= 0 && level <= 1 ? value : nil;
+}
+- (void)setPreferredVolume:(NSNumber *)value {
+    if (value && (![value isKindOfClass:NSNumber.class] || !(value.doubleValue >= 0 && value.doubleValue <= 1))) return;
+    if (value != self.preferredVolume && ![value isEqual:self.preferredVolume])
+        [self setValue:value forProfileField:@"preferredVolume"];
+}
+
 - (HAEQBand)equalizerBand {
     NSDictionary *band = [self profile][@"equalizer"];
     if (![band isKindOfClass:NSDictionary.class]) return HAEQDefaultBand();
@@ -169,6 +225,9 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
 }
 
 - (void)rememberCapabilities:(NSArray<RemoteCodec *> *)codecs {
+    // An interrupted discovery can finish with no endpoints. Keep the last usable list
+    // for offline editing; the engine still negotiates against the current discovery.
+    if (!codecs.count) return;
     _lastCapabilities = [codecs copy];
     [self setValue:[codecs valueForKey:@"element"] forProfileField:@"endpoints"];
 }
@@ -207,23 +266,24 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
     return YES;
 }
 
-- (NSArray<NSMenuItem *> *)codecItemsDidChange:(void (^)(void))didChange {
+- (NSArray<NSMenuItem *> *)codecItemsWithSelectionGuard:(BOOL (^)(void))canApply didChange:(void (^)(void))didChange {
     CodecID preferred = self.options.preferredCodec;
     NSMutableArray *items = [NSMutableArray arrayWithObject:Choice(NSLocalizedString(@"Automatic", nil), !preferred, YES, ^{
-        if ([self selectCodec:nil] && didChange) didChange();
+        if (canApply() && [self selectCodec:nil] && didChange) didChange();
     })];
     for (A2DPCodec *codec in A2DPCodec.allCodecs) {
         BOOL available = [self canSelectCodec:codec.identifier];
         if (!available && ![preferred isEqual:codec.identifier]) continue;
         [items addObject:Choice(codec.displayName, [preferred isEqual:codec.identifier], available, ^{
-            if ([self selectCodec:codec.identifier] && didChange) didChange();
+            if (canApply() && [self selectCodec:codec.identifier] && didChange) didChange();
         })];
     }
     if (!_lastCapabilities.count) [items addObject:Message(NSLocalizedString(@"Connect once to discover codecs", nil))];
     return items;
 }
 
-- (NSArray<NSMenuItem *> *)ldacQualityItemsForRate:(double)rate didChange:(void (^)(void))didChange {
+- (NSArray<NSMenuItem *> *)ldacQualityItemsForRate:(double)rate
+                                selectionGuard:(BOOL (^)(void))canApply didChange:(void (^)(void))didChange {
     if (![self canSelectCodec:CodecIDLDAC]) return @[Message(NSLocalizedString(@"LDAC unavailable for this device", nil))];
     A2DPCodec *ldac = [A2DPCodec codecWithID:CodecIDLDAC];
     NSInteger current = [ldac presetForOptions:self.options].identifier;
@@ -235,7 +295,7 @@ static NSString *DescribeEndpoint(RemoteCodec *remote) {
                 [NSString stringWithFormat:NSLocalizedString(@"%.0f / %.0f kbps (44.1 / 48 kHz families)", nil), tier.kbps44, tier.kbps];
         }
         [items addObject:Choice(label, current == tier.identifier, YES, ^{
-            if ([self selectLDACPreset:tier.identifier] && didChange) didChange();
+            if (canApply() && [self selectLDACPreset:tier.identifier] && didChange) didChange();
         })];
     }
     return items;

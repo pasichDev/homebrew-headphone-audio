@@ -52,6 +52,12 @@ if(BUILD_TESTING)
         add_test(NAME ${suite} COMMAND ${suite}Tests)
     endforeach()
 
+    add_executable(panel-presentation-tests tests/PanelPresentationTests.m)
+    target_link_libraries(panel-presentation-tests PRIVATE playback)
+    target_compile_options(panel-presentation-tests PRIVATE -UNDEBUG)
+    add_test(NAME panel-presentation COMMAND panel-presentation-tests)
+    set_tests_properties(panel-presentation PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(call-tests tests/CallTests.m)
     target_link_libraries(call-tests PRIVATE playback)
     target_compile_options(call-tests PRIVATE -UNDEBUG)

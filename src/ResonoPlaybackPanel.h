@@ -18,6 +18,7 @@
 - (void)showBattery:(ResonoBatterySnapshot *)snapshot overall:(NSInteger)percent
              volume:(double)level canChangeVolume:(BOOL)enabled;
 - (instancetype)initWithTarget:(id)target action:(SEL)action;
+- (instancetype)initWithTarget:(id)target action:(SEL)action defaults:(NSUserDefaults *)defaults;
 - (void)showDevice:(NSString *)device status:(NSString *)status action:(NSString *)action enabled:(BOOL)enabled
        streaming:(BOOL)streaming paused:(BOOL)paused kbps:(double)kbps
            trace:(const HABitrateTrace *)trace time:(double)time;

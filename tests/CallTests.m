@@ -44,8 +44,8 @@ BOOL StubSetNativeVolume(AudioObjectID d, double level) {
     nativeChanges++;
     return YES;
 }
-NSString *StubUID(AudioObjectID d) { return d == 1 ? @"speakers" : d == 2 ? @"AA-BB-CC-DD-EE-01:output" : d == 3 ? @"headset-B" : d == 4 ? @"AA-BB-CC-DD-EE-01:hfp" : nil; }
-NSString *StubName(AudioObjectID d) { return StubUID(d); }
+NSString *StubUID(AudioObjectID d) { return d == 1 ? @"speakers" : d == 2 ? @"AA-BB-CC-DD-EE-01:output" : d == 3 ? @"headset-B" : d == 4 ? @"AA-BB-CC-DD-EE-01:hfp" : d == 6 ? @"AA-BB-CC-DD-EE-02:output" : nil; }
+NSString *StubName(AudioObjectID d) { return d == 6 ? @"Second pair" : StubUID(d); }
 @interface HeadsetStub : NSObject
 @end
 @implementation HeadsetStub
@@ -60,8 +60,10 @@ BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++;
 
 @interface ControllerCheck : ResonoAppDelegate
 @property NSString *automaticUID;
+@property NSUserDefaults *testDefaults;
 @end
 @implementation ControllerCheck
+- (NSUserDefaults *)profileDefaults { return self.testDefaults ?: [super profileDefaults]; }
 - (BOOL)automaticForOutput:(NSString *)uid { return [uid isEqual:self.automaticUID]; }
 - (void)rememberOutput:(NSString *)uid enabled:(BOOL)enabled { self.automaticUID = enabled ? uid : nil; }
 @end
@@ -70,12 +72,18 @@ BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++;
 @property(copy) NSString *device, *status, *action;
 @property BOOL enabled, graph;
 @property double volume;
+@property BOOL volumeEnabled;
 @property BOOL trackingVolume;
+@property BOOL detailsExpanded, video, editable;
+@property double frequency, gain, q;
 @end
 @implementation PanelCheck
-- (BOOL)detailsExpanded { return NO; }
+- (void)showDetailsWithCapabilities:(NSArray *)caps health:(NSArray *)health hint:(NSString *)hint {}
+- (void)showDSPWithVideo:(BOOL)video frequency:(double)hz gain:(double)gain q:(double)q editable:(BOOL)editable {
+    self.video = video; self.frequency = hz; self.gain = gain; self.q = q; self.editable = editable;
+}
 - (void)showBattery:(ResonoBatterySnapshot *)state overall:(NSInteger)percent volume:(double)level canChangeVolume:(BOOL)enabled {
-    self.volume = enabled ? level : NAN;
+    self.volume = level; self.volumeEnabled = enabled;
 }
 - (NSSize)preferredContentSize { return NSMakeSize(352,200); }
 - (void)showDevice:(NSString *)d status:(NSString *)s action:(NSString *)a enabled:(BOOL)e
@@ -204,7 +212,6 @@ int main(void) {
         [settings rememberCapabilities:@[aac]];
         assert([settings selectCodec:CodecIDAAC]);
         [retry setValue:settings forKey:@"profile"];
-        [retry setValue:@"AA-BB-CC-DD-EE-01" forKey:@"profileAddress"];
         int before = musicStarts;
         retry.automaticUID = nil;
         [retry applyCodecSelection:settings];
@@ -215,7 +222,6 @@ int main(void) {
         [retry ended:0];
         ControllerCheck *cycling = [ControllerCheck new];
         [cycling setValue:settings forKey:@"profile"];
-        [cycling setValue:@"AA-BB-CC-DD-EE-01" forKey:@"profileAddress"];
         [cycling setValue:panel forKey:@"panel"];
         [cycling start];
         [cycling setValue:@(LinkStatusStreaming) forKey:@"linkStatus"];
@@ -223,6 +229,7 @@ int main(void) {
         [cycling changePanelVolume:0.17];
         A2DPSource *original = [cycling valueForKey:@"source"];
         assert(original && fabs(original.playbackGain - 0.17) < 0.00001);
+        assert([settings.preferredVolume isEqual:@0.17]); // Persist before teardown or any AVRCP acknowledgement.
         [cycling ended:0];
         [cycling setValue:nil forKey:@"returnUID"];
         [cycling start];
@@ -246,9 +253,38 @@ int main(void) {
         [cycling changePanelVolume:0.75];
         assert(nativeChanges == 2 && nativeLevel == 0.75);
         selected = 1;
+        panel.detailsExpanded = YES;
         [cycling refreshPanel:YES];
-        [cycling changePanelVolume:1];
-        assert(nativeChanges == 2 && isnan(panel.volume));
+        assert([panel.device isEqual:@"Test headset"] && [panel.status containsString:@"Saved"]);
+        assert(panel.editable && panel.volume == 0.5 && !panel.graph);
+        [cycling changePanelVolume:0]; // An offline control cannot write to the speakers or the saved level.
+        [cycling changeVideo:YES band:(HAEQBand){200, 3, 1.5}];
+        [cycling refreshPanel:YES];
+        assert(nativeChanges == 2 && panel.volume == 0.5 && !panel.volumeEnabled && panel.video && panel.frequency == 200 && panel.gain == 3);
+        ControllerCheck *relaunched = [ControllerCheck new];
+        [relaunched setValue:[ResonoPlaybackSettings lastProfileWithDefaults:defaults] forKey:@"profile"];
+        [relaunched setValue:panel forKey:@"panel"];
+        [relaunched refreshPanel:YES];
+        assert(panel.volume == 0.5 && !panel.volumeEnabled && panel.video && panel.q == 1.5 && [panel.device isEqual:@"Test headset"]);
+        selected = 2;
+        visible = NO; // HAL announces a Bluetooth output before the pair can be identified.
+        [relaunched refreshPanel:YES];
+        assert(!panel.editable && ![[relaunched displayedProfile] isEqual:settings]);
+        visible = YES;
+        [relaunched start];
+        A2DPSource *reconnected = [relaunched valueForKey:@"source"];
+        assert(reconnected && reconnected.videoMode && reconnected.equalizerBand.frequencyHz == 200 && reconnected.playbackGain == 0.5);
+        assert([reconnected.options.preferredCodec isEqual:CodecIDAAC]);
+        [relaunched ended:0];
+        ControllerCheck *systemAudio = [ControllerCheck new];
+        systemAudio.testDefaults = defaults;
+        selected = 6;
+        [systemAudio tick:nil]; // Native playback on a different device with the panel closed.
+        selected = 1;
+        [systemAudio tick:nil];
+        ResonoPlaybackSettings *saved = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
+        assert([saved.deviceAddress isEqual:@"AA-BB-CC-DD-EE-02"] && [saved.displayName isEqual:@"Second pair"]);
+        assert(!saved.preferredVolume && !saved.videoMode && settings.videoMode);
         [defaults removePersistentDomainForName:suite];
         puts("PASS disconnected panel, delayed pair, call deferral, unplug, timeout, cancel, alternate route and wake");
     }

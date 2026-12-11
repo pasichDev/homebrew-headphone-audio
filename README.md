@@ -41,7 +41,7 @@ Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, 
 | **Parametric EQ** | Set center frequency, gain and Q for one stereo band before encoding. Reset EQ restores flat playback. |
 | **Connection** | Inspect the last advertised codecs, rates and channel modes. During a stream, check packets sent, write errors, buffer-full events, dropped frames and the estimated sender queue. Headset delay appears when reported. |
 
-Codec preference, LDAC quality, EQ and playback mode are saved separately for each headset. When a remembered pair reconnects or the Mac wakes, automatic playback can resume once that pair is the selected output again. Physical testing so far covers short LDAC sessions with soundcore Liberty 5. Other models can advertise the same codecs. [Compatibility and measurement guide](docs/COMPATIBILITY.md) · [Testing checklist](docs/CHECKLIST.md)
+The Mac remembers codec preference, LDAC quality, EQ, playback mode and your chosen playback volume separately for each pair. When the headphones are disconnected, the panel shows the last saved profile. You can edit the saved codec, LDAC quality, EQ and playback mode there. The volume slider shows the last chosen level and becomes adjustable when the pair is selected again. The panel also remembers the open tab and whether details were expanded. Automatic playback can resume once the remembered pair is the selected output again. [Compatibility and measurement guide](docs/COMPATIBILITY.md) · [Testing checklist](docs/CHECKLIST.md)
 
 ### Headset controls
 
