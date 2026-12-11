@@ -51,7 +51,7 @@ To undo the Liberty 5 setting, connect the earbuds to an Android phone, open the
 
 ### Calls
 
-When another app opens a physical microphone, Headphone Audio hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch.
+When another app opens a physical microphone, Headphone Audio hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch. If a program listens all the time, such as dictation or a voice assistant, turn on **Keep music while a microphone is in use** in the **…** menu. Calls then use another microphone until you turn it off.
 
 For virtual-only microphones, or to put macOS in control before joining a meeting, choose **Return audio to macOS**. Choose **Enable automatic quality** after the meeting to re-enable automatic music mode.
 

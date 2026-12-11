@@ -5,7 +5,7 @@
 "Version %@ is available" = "Version %@ is available";
 "You are up to date" = "You are up to date";
 "Could not check for updates" = "Could not check for updates";
-"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio." = "Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio.";
+"Open the release notes for installation details. For Homebrew installations, run brew update and then brew upgrade headphone-audio." = "Open the release notes for installation details. For Homebrew installations, run brew update and then brew upgrade headphone-audio.";
 "Installed %@ · latest stable %@" = "Installed %@ · latest stable %@";
 "Check your internet connection or open the releases page." = "Check your internet connection or open the releases page.";
 "Open releases" = "Open releases";
@@ -17,3 +17,4 @@
 "Battery · %ld%%" = "Battery · %ld%%";
 "macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio." = "macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio.";
 "Settings are saved for this pair and take effect during Headphone Audio playback." = "Settings are saved for this pair and take effect during Headphone Audio playback.";
+"Keep music while a microphone is in use" = "Keep music while a microphone is in use";

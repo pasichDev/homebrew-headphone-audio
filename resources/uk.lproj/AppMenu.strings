@@ -5,7 +5,7 @@
 "Version %@ is available" = "Доступна версія %@";
 "You are up to date" = "У вас актуальна версія";
 "Could not check for updates" = "Не вдалося перевірити оновлення";
-"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD headphone-audio." = "Інструкції зі встановлення є в описі релізу. Для оновлення через Homebrew виконайте brew upgrade --fetch-HEAD headphone-audio.";
+"Open the release notes for installation details. For Homebrew installations, run brew update and then brew upgrade headphone-audio." = "Інструкції зі встановлення є в описі релізу. Для оновлення через Homebrew виконайте brew update, а потім brew upgrade headphone-audio.";
 "Installed %@ · latest stable %@" = "Встановлено %@ · остання стабільна версія %@";
 "Check your internet connection or open the releases page." = "Перевірте інтернет-з’єднання або відкрийте сторінку релізів.";
 "Open releases" = "Відкрити релізи";
@@ -17,3 +17,4 @@
 "Battery · %ld%%" = "Заряд · %ld%%";
 "macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio." = "Звук відтворює macOS. Виберіть доступний кодек, щоб користуватися еквалайзером і режимами відтворення в Headphone Audio.";
 "Settings are saved for this pair and take effect during Headphone Audio playback." = "Налаштування зберігаються для цієї пари й діють під час відтворення через Headphone Audio.";
+"Keep music while a microphone is in use" = "Не зупиняти музику, коли працює мікрофон";

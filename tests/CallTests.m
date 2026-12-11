@@ -19,6 +19,7 @@ static int musicStarts;
 #define PairedOutput StubPair
 #define OtherMicrophoneActivity StubMic
 #define RestoreRoute StubRestore
+#define DevicePresent StubPresent
 #define main HeadphoneMain
 #import "ResonoAppDelegate.m"
 #undef main
@@ -56,7 +57,14 @@ IOBluetoothDevice *StubPair(AudioObjectID d) { pairCalls++; return visible && d 
 AudioObjectID StubDefaultDevice(AudioObjectPropertySelector selector) { return selected; }
 BOOL StubControlService(IOBluetoothDevice *headphones) { return NO; }
 MicrophoneActivity StubMic(void) { return activity; }
-BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid) { restoreCalls++; return NO; }
+static NSString *restoreReplaceable;
+static BOOL headsetPresent = YES;
+BOOL StubPresent(NSString *uid) { return headsetPresent; }
+BOOL StubRestore(AudioObjectPropertySelector s, NSString *uid, NSString *replaceable) {
+    restoreCalls++;
+    restoreReplaceable = replaceable;
+    return NO;
+}
 
 @interface ControllerCheck : ResonoAppDelegate
 @property NSString *automaticUID;
@@ -285,6 +293,32 @@ int main(void) {
         ResonoPlaybackSettings *saved = [ResonoPlaybackSettings lastProfileWithDefaults:defaults];
         assert([saved.deviceAddress isEqual:@"AA-BB-CC-DD-EE-02"] && [saved.displayName isEqual:@"Second pair"]);
         assert(!saved.preferredVolume && !saved.videoMode && settings.videoMode);
+        // macOS moves the output to an external device once the session takes the headset.
+        ControllerCheck *docked = [ControllerCheck new];
+        docked.testDefaults = defaults;
+        activity = MicrophoneQuiet;
+        visible = YES;
+        selected = 2;
+        [docked start];
+        assert([docked valueForKey:@"source"]);
+        headsetPresent = NO;
+        selected = 3;
+        [docked tick:nil];
+        assert([docked valueForKey:@"source"] && ![[docked valueForKey:@"stopping"] boolValue]);
+        [docked ended:0];
+        int restoresBefore = restoreCalls;
+        restoreReplaceable = nil;
+        [docked tick:nil];
+        assert(restoreCalls > restoresBefore && [restoreReplaceable isEqual:StubUID(3)] && ![[docked valueForKey:@"routeChanged"] boolValue]);
+        // A change made while macOS still publishes the headset is the user's choice.
+        ControllerCheck *chosen = [ControllerCheck new];
+        chosen.testDefaults = defaults;
+        headsetPresent = YES;
+        selected = 2;
+        [chosen start];
+        selected = 3;
+        [chosen tick:nil];
+        assert([[chosen valueForKey:@"stopping"] boolValue] && [[chosen valueForKey:@"routeChanged"] boolValue]);
         [defaults removePersistentDomainForName:suite];
         puts("PASS disconnected panel, delayed pair, call deferral, unplug, timeout, cancel, alternate route and wake");
     }

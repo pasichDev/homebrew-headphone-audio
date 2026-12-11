@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS version")
-project(Resono VERSION 0.3.0 LANGUAGES C OBJC)
+project(Resono VERSION 0.4.0 LANGUAGES C OBJC)
 
 set(BB vendor/bluebloom)
 set(DEPS ${BB}/third_party)
