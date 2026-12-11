@@ -1,6 +1,6 @@
 # Headphone Audio
 
-LDAC, aptX HD and aptX playback from the macOS menu bar. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The development build has English and Ukrainian interfaces. [Ukrainian guide](README.uk.md)
+LDAC, aptX HD and aptX playback from the macOS menu bar. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The interface is available in English and Ukrainian. [Ukrainian guide](README.uk.md)
 
 <img src="docs/social-preview.png" width="640" alt="Sound and Connection tabs of the menu bar panel with a simulated LDAC session." />
 
@@ -8,20 +8,20 @@ The image shows the current menu bar controls with illustrative data. [Future in
 
 ## Install with Homebrew
 
-Requires macOS 14.2 or later, Homebrew and Apple Command Line Tools. These commands install the development build with all five codecs.
+Requires macOS 14.2 or later, Homebrew and Apple Command Line Tools. These commands install the stable release with all five codecs.
 
 ```sh
 brew tap pasichdev/headphone-audio
-brew install --HEAD --with-extended-codecs pasichdev/headphone-audio/headphone-audio
+brew install --with-extended-codecs pasichdev/headphone-audio/headphone-audio
 headphone-audio
 ```
 
-Omit `--HEAD` to install the tagged 0.2.1 build, which has the original Ukrainian panel and manual handoff before calls. Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, run `brew trust --formula pasichdev/headphone-audio/headphone-audio` and repeat the installation. To update a HEAD installation after the project changes, run `brew upgrade --fetch-HEAD pasichdev/headphone-audio/headphone-audio`.
+Omit `--with-extended-codecs` for AAC and SBC only. If Homebrew requests trust, run `brew trust --formula pasichdev/headphone-audio/headphone-audio` and repeat the installation. To update an existing stable installation, run `brew update` and then `brew upgrade pasichdev/headphone-audio/headphone-audio`.
 
 | Build | Available codecs | Playback |
 | --- | --- | --- |
 | Basic | AAC, SBC | The app streams through the system AAC encoder or the bundled SBC encoder. SBC XQ is available when the endpoint supports it. |
-| Extended | LDAC, aptX HD, aptX, AAC, SBC | Automatic uses the macOS audio route for pairs advertising only AAC/SBC. In the development build, explicitly selecting an advertised AAC or SBC codec allows that pair to use the app's sender and EQ. |
+| Extended | LDAC, aptX HD, aptX, AAC, SBC | Automatic uses the macOS audio route for pairs advertising only AAC/SBC. Explicitly selecting an advertised AAC or SBC codec allows that pair to use the app's sender and EQ. |
 
 ## Listen
 
@@ -29,7 +29,7 @@ Omit `--HEAD` to install the tagged 0.2.1 build, which has the original Ukrainia
 2. Open the headphone icon in the menu bar and choose **Enable automatic quality**. Grant Bluetooth and system audio recording access if macOS asks. Expect a brief interruption during negotiation.
 3. Start playback. The graph shows the last 30 seconds of data written to the Bluetooth media channel, including transport headers. **Return audio to macOS** restores the system route.
 
-### Sound and connection details in the development build
+### Sound and connection details
 
 | Control | What it does |
 | --- | --- |
@@ -43,17 +43,17 @@ Codec preference, LDAC quality, EQ and playback mode are saved separately for ea
 
 ### Headset controls
 
-On **soundcore Liberty 5 (A3957)** with its control service available, the extended build can offer **Enable LDAC on Liberty 5** when the earbuds advertise only AAC and SBC. This writes a persistent setting to the earbuds and checks the endpoints after reconnection. The development build also offers **… → Noise control** for noise cancellation, transparency and normal listening on this model. These new mode controls await a physical listening test.
+On **soundcore Liberty 5 (A3957)** with its control service available, the extended build can offer **Enable LDAC on Liberty 5** when the earbuds advertise only AAC and SBC. This writes a persistent setting to the earbuds and checks the endpoints after reconnection. The panel also offers **… → Noise control** for noise cancellation, transparency and normal listening on this model. These new mode controls await a physical listening test.
 
 To undo the Liberty 5 setting, connect the earbuds to an Android phone, open the soundcore app, select Liberty 5, open **Settings → Sound Mode**, switch away from LDAC and reconnect to the Mac. Returning audio to macOS changes routing for this Mac. The sound mode setting stays on the earbuds.
 
-### Calls in the development build
+### Calls
 
 When another app opens a physical microphone, Headphone Audio hands playback and the headset profile to macOS. This covers the built-in mic, Bluetooth and USB inputs. Recording and voice chat use the same signal. Music mode resumes after three continuous seconds without microphone use if the same headset is still selected. A brief mute that closes the microphone for longer can also trigger a switch.
 
 For virtual-only microphones, or to put macOS in control before joining a meeting, choose **Return audio to macOS**. Choose **Enable automatic quality** after the meeting to re-enable automatic music mode.
 
-### Login, updates and diagnostics in the development build
+### Login, updates and diagnostics
 
 The **…** menu offers **Launch at login** and a manual check for tagged GitHub releases. Optional automatic checks run approximately daily while the app is open. The release dialog links to release notes and provides Homebrew upgrade instructions.
 

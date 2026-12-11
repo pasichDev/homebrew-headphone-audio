@@ -75,6 +75,10 @@ if(BUILD_TESTING)
 endif()
 
 set_target_properties(HeadphoneAudio PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist")
+set(app_icon resources/HeadphoneAudio.icns)
+set_source_files_properties(${app_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+target_sources(HeadphoneAudio PRIVATE ${app_icon})
+list(APPEND bundle_inputs ${app_icon})
 foreach(language en uk)
     set(strings resources/${language}.lproj/Localizable.strings resources/${language}.lproj/InfoPlist.strings
         resources/${language}.lproj/AppMenu.strings)
