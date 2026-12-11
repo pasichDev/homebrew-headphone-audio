@@ -1,0 +1,6 @@
+/build/
+.DS_Store
+# Optional upstream encoder sources used for a local extended build.
+# Homebrew fetches the pinned resource when building that profile.
+/vendor/bluebloom/third_party/libldac/
+/vendor/bluebloom/third_party/libfreeaptx/
