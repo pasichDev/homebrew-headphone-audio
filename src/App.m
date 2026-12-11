@@ -106,14 +106,14 @@
 }
 - (NSArray<NSMenuItem *> *)codecChoices:(BOOL)quality {
     PlaybackSettings *profile = [self displayedProfile];
-    if (!profile) return @[];
+    if (!profile || _settingRequest || _settingUID || _noiseRequest) return @[];
     __weak App *weakSelf = self;
     void (^changed)(void) = ^{ [weakSelf applyCodecSelection:profile]; };
     if (quality) return [profile ldacQualityItemsForRate:_source.configuration.sampleRate didChange:changed];
     return [profile codecItemsDidChange:changed];
 }
 - (void)applyCodecSelection:(PlaybackSettings *)profile {
-    if ([self displayedProfile] != profile) return;
+    if (_settingRequest || _settingUID || _noiseRequest || [self displayedProfile] != profile) return;
     if (_source && !_stopping) {
         if (_source.remoteCodecs.count && ![profile shouldStream:_source.remoteCodecs]) {
             _nativeFallback = YES;
@@ -159,11 +159,15 @@
 }
 - (void)changeNoise:(NSMenuItem *)sender {
     IOBluetoothDevice *device = _sessionDevice ?: PairedOutput(DefaultOutput());
-    if (_noiseRequest || _settingRequest || _stopping || _returnUID ||
+    if (_noiseRequest || _settingRequest || _settingUID || _stopping || _returnUID ||
         ![sender.representedObject isEqual:device.addressString] || !Liberty5HasControlService(device)) return;
     _noiseRequest = [[Liberty5Request alloc] initWithDevice:device];
+    __weak App *weakSelf = self;
     [_noiseRequest setAmbientMode:sender.tag completion:^(NSString *error) {
-        self->_noiseRequest = nil;
+        App *app = weakSelf;
+        if (!app) return;
+        app->_noiseRequest = nil;
+        [app refresh];
         if (error) {
             NSAlert *alert = [NSAlert new];
             alert.messageText = ExtraText(@"Noise control");
@@ -171,6 +175,7 @@
             [alert runModal];
         }
     }];
+    [self refresh];
 }
 - (NSArray<NSMenuItem *> *)diagnosticItems {
     NSMenuItem *record = [[NSMenuItem alloc] initWithTitle:_diagnostics.enabled ? NSLocalizedString(@"Stop diagnostics", nil) : NSLocalizedString(@"Record diagnostics", nil)
@@ -228,7 +233,7 @@
     if (_callUID || _pairingDeadline) action = NSLocalizedString(@"Cancel waiting", nil);
     if (_returnUID || _stopping) action = NSLocalizedString(@"Returning audio to macOS…", nil);
     if (needsOutput) action = NSLocalizedString(@"Open Sound Settings", nil);
-    BOOL enabled = !_settingRequest && !_settingUID && !_stopping && !_returnUID;
+    BOOL enabled = !_noiseRequest && !_settingRequest && !_settingUID && !_stopping && !_returnUID;
     BOOL active = _source && !_stopping && _linkStatus == LinkStatusStreaming;
     BOOL paused = _source && !_stopping && _linkStatus == LinkStatusIdle;
     [_panel showDevice:name status:state action:action enabled:enabled streaming:active paused:paused
@@ -237,7 +242,13 @@
         PlaybackSettings *profile = [self displayedProfile];
         NSMutableArray *health = [NSMutableArray arrayWithArray:[profile healthLinesForSource:_source] ?: @[]];
         if (_source && _battery >= 0) [health addObject:[NSString stringWithFormat:ExtraText(@"Battery · %ld%%"), (long)_battery]];
-        [_panel showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health];
+        NSString *hint = nil;
+        if (profile && !_source) {
+            hint = _nativeFallback && HA_EXTENDED_CODECS ?
+                ExtraText(@"macOS is playing. Select an available codec to use EQ and playback modes in Headphone Audio.") :
+                ExtraText(@"Settings are saved for this pair and take effect during Headphone Audio playback.");
+        }
+        [_panel showDetailsWithCapabilities:profile.capabilityLines ?: @[] health:health hint:hint];
         HAEQBand band = profile ? profile.equalizerBand : HAEQDefaultBand();
         [_panel showDSPWithVideo:profile.videoMode frequency:band.frequencyHz gain:band.gainDB q:band.q
                         editable:profile && !_stopping && !_returnUID && !_settingRequest];
@@ -414,7 +425,7 @@
 }
 
 - (void)toggle:(id)sender {
-    if (_sleeping || _settingRequest || _settingUID || _stopping || _returnUID) return;
+    if (_sleeping || _noiseRequest || _settingRequest || _settingUID || _stopping || _returnUID) return;
     [self resetRetry];
     if (_source) {
         _requestedUID = nil;
@@ -444,6 +455,7 @@
 }
 
 - (void)enableHeadset {
+    if (_noiseRequest || _settingRequest || _settingUID) return;
     AudioObjectID output = DefaultOutput();
     NSString *originalUID = OutputUID(output);
     IOBluetoothDevice *headset = PairedOutput(output);

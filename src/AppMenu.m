@@ -103,7 +103,7 @@ static NSString *const UpdatePreference = @"CheckReleaseAutomatically";
     NSAlert *alert = [NSAlert new];
     alert.messageText = newer ? [NSString stringWithFormat:MenuText(@"Version %@ is available"),version] :
                         (version ? MenuText(@"You are up to date") : MenuText(@"Could not check for updates"));
-    alert.informativeText = newer ? MenuText(@"Open the release notes for installation details. For Homebrew installations, run brew upgrade pasichdev/headphone-audio/headphone-audio.") :
+    alert.informativeText = newer ? MenuText(@"Open the release notes for installation details. For Homebrew installations, run brew upgrade --fetch-HEAD pasichdev/headphone-audio/headphone-audio.") :
                             (version ? [NSString stringWithFormat:MenuText(@"Installed %@ · latest stable %@"),installed,version] : MenuText(@"Check your internet connection or open the releases page."));
     if (newer || !version) [alert addButtonWithTitle:MenuText(@"Open releases")];
     [alert addButtonWithTitle:MenuText(@"Close")];

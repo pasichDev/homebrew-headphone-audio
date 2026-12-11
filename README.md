@@ -2,7 +2,9 @@
 
 LDAC, aptX HD and aptX playback from the macOS menu bar. Select your Bluetooth headphones and start automatic quality with one click. The panel shows the negotiated codec, sample rate and live transport bitrate. The development build has English and Ukrainian interfaces. [Ukrainian guide](README.uk.md)
 
-<img src="docs/social-preview.png" width="640" alt="Headphone Audio menu bar panel showing Liberty 5, LDAC at 48 kHz and a transport bitrate graph with sample data." />
+<img src="docs/social-preview.png" width="640" alt="Sound and Connection tabs of the menu bar panel with a simulated LDAC session." />
+
+The image shows the current menu bar controls with illustrative data. [Future interface concept](docs/interface-concept.png)
 
 ## Install with Homebrew
 

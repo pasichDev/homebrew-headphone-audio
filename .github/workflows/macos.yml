@@ -56,3 +56,20 @@ jobs:
           fi
           brew test "$formula"
           headphone-audio --check-codecs
+      - name: Install and test HEAD from this checkout
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          formula=pasichdev/headphone-audio/headphone-audio
+          brew uninstall "$formula"
+          mirror="$RUNNER_TEMP/headphone-audio.git"
+          git clone --bare --no-hardlinks "$GITHUB_WORKSPACE" "$mirror"
+          git --git-dir="$mirror" update-ref refs/heads/main "$GITHUB_SHA"
+          git config --global url."file://$mirror".insteadOf https://github.com/pasichDev/homebrew-headphone-audio.git
+          if [[ "$PROFILE" == extended ]]; then
+            brew install --HEAD --with-extended-codecs "$formula"
+          else
+            brew install --HEAD "$formula"
+          fi
+          brew test --HEAD "$formula"
+          headphone-audio --check-codecs

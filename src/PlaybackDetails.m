@@ -40,7 +40,7 @@ static NSStackView *Row(NSString *title, NSView *control) {
     NSStackView *_sound, *_connection, *_qualityRow;
     NSSlider *_frequency, *_gain, *_q;
     NSTextField *_frequencyValue, *_gainValue, *_qValue;
-    NSTextField *_capabilities, *_health;
+    NSTextField *_capabilities, *_health, *_playbackHint;
     NSScrollView *_scroll;
     DetailDocument *_document;
     NSLayoutConstraint *_scrollHeight;
@@ -61,6 +61,12 @@ static NSStackView *Row(NSString *title, NSView *control) {
     [_tabs.widthAnchor constraintEqualToConstant:312].active = YES;
 
     _sound = Column();
+    _playbackHint = [NSTextField wrappingLabelWithString:@""];
+    _playbackHint.font = [NSFont systemFontOfSize:12];
+    _playbackHint.textColor = NSColor.secondaryLabelColor;
+    _playbackHint.hidden = YES;
+    [_sound addArrangedSubview:_playbackHint];
+    [_playbackHint.widthAnchor constraintEqualToConstant:ContentWidth].active = YES;
     _codec = [self choiceFor:NSLocalizedString(@"Codec", nil) action:@selector(chooseCodec:)];
     _quality = [self choiceFor:NSLocalizedString(@"LDAC quality", nil) action:@selector(chooseQuality:)];
     [_sound addArrangedSubview:Row(NSLocalizedString(@"Codec", nil), _codec)];
@@ -181,7 +187,9 @@ static NSStackView *Row(NSString *title, NSView *control) {
 - (void)chooseCodec:(NSButton *)button { if (self.codecItems) [self openChoices:self.codecItems() button:button]; }
 - (void)chooseQuality:(NSButton *)button { if (self.ldacQualityItems) [self openChoices:self.ldacQualityItems() button:button]; }
 
-- (void)updateCapabilities:(NSArray<NSString *> *)lines health:(NSArray<NSString *> *)health {
+- (void)updateCapabilities:(NSArray<NSString *> *)lines health:(NSArray<NSString *> *)health hint:(NSString *)hint {
+    _playbackHint.hidden = !hint.length;
+    _playbackHint.stringValue = hint ?: @"";
     [self updateButton:_codec choices:self.codecItems ? self.codecItems() : @[]];
     NSArray *quality = self.ldacQualityItems ? self.ldacQualityItems() : @[];
     [self updateButton:_quality choices:quality];

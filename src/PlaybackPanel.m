@@ -161,9 +161,9 @@ static NSTextField *Label(CGFloat size, NSFontWeight weight, NSColor *color) {
     if (self.detailsChanged) self.detailsChanged();
     [self fitPanel];
 }
-- (void)showDetailsWithCapabilities:(NSArray<NSString *> *)lines health:(NSArray<NSString *> *)health {
+- (void)showDetailsWithCapabilities:(NSArray<NSString *> *)lines health:(NSArray<NSString *> *)health hint:(NSString *)hint {
     (void)self.view;
-    [_details updateCapabilities:lines health:health];
+    [_details updateCapabilities:lines health:health hint:hint];
     [self fitPanel];
 }
 - (void)showDSPWithVideo:(BOOL)video frequency:(double)frequency gain:(double)gain q:(double)q editable:(BOOL)editable {

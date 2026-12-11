@@ -32,10 +32,18 @@ index 39556a0..c2e28ae 100644
  // starts again with a new session); what is heard as dropouts. 0 without live capture
  @property (nonatomic, readonly) double droppedSeconds;
 diff --git a/Engine/A2DPSource.m b/Engine/A2DPSource.m
-index 5ac9995..e0dd98d 100644
+index 5ac9995..5c62829 100644
 --- a/Engine/A2DPSource.m
 +++ b/Engine/A2DPSource.m
-@@ -326,6 +326,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
+@@ -179,6 +179,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
+ @property (nonatomic, strong, nullable) A2DPCodec *codec;        // Codec implemented on our side; nil if not implemented
+ @property (nonatomic) BOOL delayReporting;
+ @property (nonatomic) BOOL busy;                                 // Configuring it returned 0x31/0x13 during this connection
++@property (nonatomic, strong, nullable) NSMutableSet<NSData *> *rejectedConfigurations;
+ @end
+ 
+ @implementation SinkEndpoint
+@@ -326,6 +327,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
          _failedCodecs = [NSMutableDictionary dictionary];
          _unsettableRates = [NSMutableSet set];
          _options = [CodecOptions new];
@@ -43,7 +51,7 @@ index 5ac9995..e0dd98d 100644
          _useGetAllCapabilities = YES;
          _batteryPercent = -1;
      }
-@@ -372,18 +373,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -372,18 +374,35 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
      _audioGuard = [[HeadsetAudioGuard alloc] initWithAddress:_device.addressString];
      _audioGuard.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
      [_audioGuard start];
@@ -87,7 +95,7 @@ index 5ac9995..e0dd98d 100644
      __weak typeof(self) weakSelf = self;
      void (^watchSession)(ClassicSession *, BOOL) = ^(ClassicSession *session, BOOL critical) {
          NSString *label = session.label;
-@@ -1221,7 +1239,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1221,7 +1240,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
          }
          case kSigDelayReport:
              // Delay is big-endian 16-bit in units of 0.1ms: BlueZ avdtp.c struct delay_req and L2054 ntohs(req->delay)
@@ -96,7 +104,7 @@ index 5ac9995..e0dd98d 100644
                  _headsetDelayMs = (payload[1] << 8 | payload[2]) / 10.0;
                  BBLog(@"  Headphones report playback delay %.1f ms", _headsetDelayMs);
              }
-@@ -1406,14 +1424,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1406,14 +1425,13 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
  - (void)capabilitiesDone {
      NSMutableArray<RemoteCodec *> *codecs = [NSMutableArray array];
      NSMutableArray<NSString *> *names = [NSMutableArray array];
@@ -115,7 +123,7 @@ index 5ac9995..e0dd98d 100644
      }
      _remoteCodecs = codecs;
      BBLog(@"Result: the headphones declare %@", names.count ? [names componentsJoinedByString:@", "] : @"(no audio Sink endpoint)");
-@@ -1461,13 +1478,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+@@ -1461,13 +1479,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
      }
      NSMutableArray<SinkEndpoint *> *candidates = [NSMutableArray array];
      for (CodecID codec in order) {
@@ -138,8 +146,12 @@ index 5ac9995..e0dd98d 100644
      }
      // A process tap follows the system output device, so its sample rate cannot be changed; the virtual device is set by this
      // session (except values already tried and found unsettable, and all of them while another program holds the device
-@@ -1518,6 +1540,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
-             if (configuration) {
+@@ -1515,12 +1538,16 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
+         }
+         if (rate) {
+             CodecConfiguration *configuration = [endpoint.codec configurationForCapability:endpoint.codecElement sampleRate:rate options:_options];
+-            if (configuration) {
++            if (configuration && ![endpoint.rejectedConfigurations containsObject:configuration.element]) {
                  choice.endpoint = endpoint;
                  choice.configuration = configuration;
 +                if ([choice.fallbackCodec isEqual:codec]) {
@@ -148,8 +160,12 @@ index 5ac9995..e0dd98d 100644
 +                }
                  break;
              }
-             reason = CodecFallbackUnsupportedRate;
-@@ -1622,6 +1648,7 @@ static NSString *ProcessLabel(pid_t pid) {
+-            reason = CodecFallbackUnsupportedRate;
++            reason = configuration ? CodecFallbackRejected : CodecFallbackUnsupportedRate;
+         }
+         // Report to the UI the first higher-priority codec that could not be used
+         if (!choice.fallbackCodec) {
+@@ -1622,6 +1649,7 @@ static NSString *ProcessLabel(pid_t pid) {
  - (void)sendConfiguration:(CodecConfiguration *)configuration endpoint:(SinkEndpoint *)endpoint {
      if (endpoint != _chosen) _configureRetries = 0;
      _chosen = endpoint;
@@ -157,7 +173,20 @@ index 5ac9995..e0dd98d 100644
      _codec = endpoint.codec;
      _configuration = configuration;
      NSMutableData *request = [NSMutableData data];
-@@ -1718,10 +1745,8 @@ static const double kQuietPollInterval = 0.02;
+@@ -1664,8 +1692,10 @@ static NSString *ProcessLabel(pid_t pid) {
+                 [self stopWithReason:@"Headphone endpoint never became idle (0x31)" exitCode:SourceExitHeadsetBusy];
+                 return;
+             }
+-            BBLog(@"SET_CONFIGURATION for %@ rejected: %@, moving to the next codec by priority", self->_codec.displayName, BBHex(payload, length));
+-            self->_failedCodecs[self->_codec.identifier] = @(CodecFallbackRejected);
++            BBLog(@"SET_CONFIGURATION for %@ on SEID %u rejected: %@, trying the next usable endpoint",
++                  endpoint.codec.displayName, endpoint.seid, BBHex(payload, length));
++            if (!endpoint.rejectedConfigurations) endpoint.rejectedConfigurations = [NSMutableSet set];
++            [endpoint.rejectedConfigurations addObject:configuration.element];
+             self->_configuration = nil;
+             self->_configuredDelayReporting = NO;
+             [self configure];
+@@ -1718,10 +1748,8 @@ static const double kQuietPollInterval = 0.02;
  
  // Another endpoint with the same codec that is not in use and has not reported busy this time
  - (nullable SinkEndpoint *)idleEndpointLike:(SinkEndpoint *)endpoint {
@@ -170,7 +199,7 @@ index 5ac9995..e0dd98d 100644
  }
  
  - (void)open {
-@@ -1906,6 +1931,8 @@ static const double kQuietPollInterval = 0.02;
+@@ -1906,6 +1934,8 @@ static const double kQuietPollInterval = 0.02;
              return;
          }
          _streamer = [[MediaStreamer alloc] initWithSocket:_media rate:_configuration.sampleRate source:source encoder:encoder label:_codec.displayName];
@@ -179,7 +208,7 @@ index 5ac9995..e0dd98d 100644
          __weak typeof(self) weakSelf = self;
          _streamer.failureHandler = ^(NSString *reason) { [weakSelf encoderFailed:reason]; };
          _streamer.stallHandler = ^(double maxKbps) { [weakSelf mediaStalled:maxKbps]; };
-@@ -1940,6 +1967,22 @@ static const double kQuietPollInterval = 0.02;
+@@ -1940,6 +1970,22 @@ static const double kQuietPollInterval = 0.02;
      }
  }
  
@@ -202,7 +231,20 @@ index 5ac9995..e0dd98d 100644
  - (double)recentKbps {
      return _state == SourceStateStreaming ? _streamer.recentKbps : 0;
  }
-@@ -2331,6 +2374,7 @@ static const double kQuietPollInterval = 0.02;
+@@ -2123,7 +2169,11 @@ static const double kQuietPollInterval = 0.02;
+     _options = [options copy];
+     // The user just changed the preferred codec: retry it even if it failed before (other setting changes do not clear
+     // failures, to avoid repeated retries interrupting playback)
+-    if (newPreference) [_failedCodecs removeObjectForKey:_options.preferredCodec];
++    if (newPreference) {
++        [_failedCodecs removeObjectForKey:_options.preferredCodec];
++        for (SinkEndpoint *endpoint in _endpoints)
++            if ([endpoint.codec.identifier isEqual:_options.preferredCodec]) [endpoint.rejectedConfigurations removeAllObjects];
++    }
+     [self reconsiderConfiguration:@"Codec options changed"];
+ }
+ 
+@@ -2331,6 +2381,7 @@ static const double kQuietPollInterval = 0.02;
      if (_stopping) return;
      _stopping = YES;
      _exitCode = exitCode;

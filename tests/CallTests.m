@@ -146,6 +146,16 @@ int main(void) {
         [app tick:nil];
         assert(musicStarts == 1 && [app valueForKey:@"source"] && ![app valueForKey:@"callUID"]);
         [app ended:0];
+        ControllerCheck *controls = [ControllerCheck new];
+        [controls setValue:panel forKey:@"panel"];
+        [controls setValue:StubUID(2) forKey:@"offerUID"];
+        [controls setValue:[NSObject new] forKey:@"noiseRequest"];
+        selected = 2;
+        [controls refreshPanel:YES];
+        assert(!panel.enabled);
+        [controls toggle:nil];
+        [controls enableHeadset];
+        assert(![controls valueForKey:@"settingRequest"] && ![controls valueForKey:@"requestedUID"]);
         ControllerCheck *retry = [ControllerCheck new];
         retry.automaticUID = StubUID(2);
         selected = 2;

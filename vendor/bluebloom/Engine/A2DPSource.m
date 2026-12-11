@@ -179,6 +179,7 @@ typedef void (^ReplyBlock)(uint8_t messageType, const uint8_t *payload, size_t l
 @property (nonatomic, strong, nullable) A2DPCodec *codec;        // Codec implemented on our side; nil if not implemented
 @property (nonatomic) BOOL delayReporting;
 @property (nonatomic) BOOL busy;                                 // Configuring it returned 0x31/0x13 during this connection
+@property (nonatomic, strong, nullable) NSMutableSet<NSData *> *rejectedConfigurations;
 @end
 
 @implementation SinkEndpoint
@@ -1537,7 +1538,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         }
         if (rate) {
             CodecConfiguration *configuration = [endpoint.codec configurationForCapability:endpoint.codecElement sampleRate:rate options:_options];
-            if (configuration) {
+            if (configuration && ![endpoint.rejectedConfigurations containsObject:configuration.element]) {
                 choice.endpoint = endpoint;
                 choice.configuration = configuration;
                 if ([choice.fallbackCodec isEqual:codec]) {
@@ -1546,7 +1547,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
                 }
                 break;
             }
-            reason = CodecFallbackUnsupportedRate;
+            reason = configuration ? CodecFallbackRejected : CodecFallbackUnsupportedRate;
         }
         // Report to the UI the first higher-priority codec that could not be used
         if (!choice.fallbackCodec) {
@@ -1691,8 +1692,10 @@ static NSString *ProcessLabel(pid_t pid) {
                 [self stopWithReason:@"Headphone endpoint never became idle (0x31)" exitCode:SourceExitHeadsetBusy];
                 return;
             }
-            BBLog(@"SET_CONFIGURATION for %@ rejected: %@, moving to the next codec by priority", self->_codec.displayName, BBHex(payload, length));
-            self->_failedCodecs[self->_codec.identifier] = @(CodecFallbackRejected);
+            BBLog(@"SET_CONFIGURATION for %@ on SEID %u rejected: %@, trying the next usable endpoint",
+                  endpoint.codec.displayName, endpoint.seid, BBHex(payload, length));
+            if (!endpoint.rejectedConfigurations) endpoint.rejectedConfigurations = [NSMutableSet set];
+            [endpoint.rejectedConfigurations addObject:configuration.element];
             self->_configuration = nil;
             self->_configuredDelayReporting = NO;
             [self configure];
@@ -2166,7 +2169,11 @@ static const double kQuietPollInterval = 0.02;
     _options = [options copy];
     // The user just changed the preferred codec: retry it even if it failed before (other setting changes do not clear
     // failures, to avoid repeated retries interrupting playback)
-    if (newPreference) [_failedCodecs removeObjectForKey:_options.preferredCodec];
+    if (newPreference) {
+        [_failedCodecs removeObjectForKey:_options.preferredCodec];
+        for (SinkEndpoint *endpoint in _endpoints)
+            if ([endpoint.codec.identifier isEqual:_options.preferredCodec]) [endpoint.rejectedConfigurations removeAllObjects];
+    }
     [self reconsiderConfiguration:@"Codec options changed"];
 }
 

@@ -1,9 +1,11 @@
 #import "PlaybackSettings.h"
+#import "A2DPProtocol.h"
 #include <assert.h>
 
 // Exercise the engine's negotiation with a synthetic device and no Bluetooth channel.
 @interface A2DPSource (NegotiationTests)
 - (void)capabilitiesDone;
+- (void)configure;
 - (id)chooseCodec;
 @end
 
@@ -12,6 +14,51 @@
 @implementation OfflineSource
 - (void)configureAfterLinkSettles {}
 @end
+
+@interface RejectingPeer : OfflineSource
+@property (nonatomic, readonly) NSUInteger configurationWrites;
+@property (nonatomic, readonly) uint8_t acceptedSEID;
+@end
+@implementation RejectingPeer
+- (void)sendCommand:(uint8_t)signal payload:(const uint8_t *)payload length:(size_t)length
+              reply:(void (^)(uint8_t, const uint8_t *, size_t))reply {
+    assert(signal == kSigSetConfiguration && length > 0);
+    uint8_t seid = payload[0] >> 2;
+    _configurationWrites++;
+    assert(_configurationWrites <= 2);
+    if (seid == 1) {
+        const uint8_t unsupported[] = {kCatMediaCodec, 0x29};
+        reply(kMsgReject, unsupported, sizeof(unsupported));
+        return;
+    }
+    _acceptedSEID = seid;
+    reply(kMsgAccept, NULL, 0);
+}
+- (void)openWhenQuiet:(NSUInteger)polls {}
+@end
+
+static void CheckPeerRejection(void) {
+    RejectingPeer *source = [[RejectingPeer alloc] initWithDevice:(id)[NSObject new] mode:SourceModePlay rate:48000
+                                                            file:nil seconds:0 systemAudio:NO];
+    A2DPCodec *codec = [A2DPCodec codecWithID:CodecIDSBC];
+    NSMutableArray *endpoints = [source valueForKey:@"endpoints"];
+    for (NSUInteger seid = 1; seid <= 2; seid++) {
+        id endpoint = [NSClassFromString(@"SinkEndpoint") new];
+        [endpoint setValue:@(seid) forKey:@"seid"];
+        [endpoint setValue:codec forKey:@"codec"];
+        [endpoint setValue:codec.fullCapabilityElement forKey:@"codecElement"];
+        [endpoints addObject:endpoint];
+    }
+    [source configure];
+    assert(source.configurationWrites == 2 && source.acceptedSEID == 2);
+    assert(!source.fallbackCodec && [source.configuration.codec isEqual:CodecIDSBC]);
+    assert([[source chooseCodec] valueForKey:@"endpoint"] == endpoints[1]);
+
+    CodecOptions *preference = [CodecOptions new];
+    preference.preferredCodec = CodecIDSBC;
+    [source updateOptions:preference];
+    assert([[source chooseCodec] valueForKey:@"endpoint"] == endpoints[0]);
+}
 
 static void CheckAlternateEndpoint(void) {
     OfflineSource *source = [[OfflineSource alloc] initWithDevice:(id)[NSObject new] mode:SourceModePlay rate:48000
@@ -73,6 +120,7 @@ static void CheckLDAC(PlaybackSettings *settings, RemoteCodec *remote) {
 int main(void) {
     @autoreleasepool {
         CheckAlternateEndpoint();
+        CheckPeerRejection();
         NSString *suite = [@"HeadphoneAudio.Test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
         PlaybackSettings *first = [[PlaybackSettings alloc] initWithDefaults:defaults deviceAddress:@"aa:bb:cc:dd:ee:01"];
