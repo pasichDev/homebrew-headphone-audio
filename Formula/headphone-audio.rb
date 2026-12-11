@@ -2,8 +2,8 @@ class HeadphoneAudio < Formula
   desc "Menu bar Bluetooth music playback with automatic codec selection"
   homepage "https://github.com/pasichDev/homebrew-headphone-audio"
   url "https://github.com/pasichDev/homebrew-headphone-audio.git",
-      tag: "v0.2.0", revision: "2f4e1ac663de8190e480cee8e693b35fc1d5d37a"
-  version "0.2.0"
+      tag: "v0.2.1", revision: "3c400ad628d99cceac07efd8bb491b5628b1e6ac"
+  version "0.2.1"
   license all_of: ["MIT", "Apache-2.0"]
 
   option "with-extended-codecs", "Build LDAC, aptX HD and aptX from upstream sources"
@@ -43,8 +43,9 @@ class HeadphoneAudio < Formula
   end
 
   test do
-    output = shell_output("#{bin}/headphone-audio --check-codecs")
-    assert_match "AAC: 4 configurations passed", output
+    # Apple's AAC encoder service is unavailable inside the Homebrew test sandbox.
+    output = shell_output("#{bin}/headphone-audio --check-codecs --bundled")
     assert_match "SBC: 4 configurations passed", output
+    system "/usr/bin/codesign", "--verify", "--deep", "--strict", prefix/"HeadphoneAudio.app"
   end
 end
